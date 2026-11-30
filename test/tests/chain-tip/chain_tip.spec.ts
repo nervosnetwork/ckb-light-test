@@ -225,10 +225,15 @@ describe("LC-TIP 正常链尖通信", function () {
         const pa = await A.get_peers(), pb = await B.get_peers();
         return pa.some((p: any) => p.node_id === idB) && pb.some((p: any) => p.node_id === idA);
       });
-      for (let i = 0; i < 150; i++) {
-        const current = await A.get_tip_header();
-        if (n(current.number) >= 120n) break;
-        await A.generate_block();
+      let parentA = ga.header.hash;
+      for (let height = 1n; height <= 120n; height++) {
+        await until(`A template ${height}`, 30_000, async () => {
+          const template = await A.get_block_template();
+          return template.number === hex(height) && template.parent_hash === parentA;
+        });
+        const mined = await A.generate_block();
+        parentA = await until(`A canonical ${height}`, 30_000, () => A.get_block_hash(hex(height)));
+        assert.equal(parentA, mined, `[1] CKB A：共享链高度 ${height} 应确认本次生成的块`);
       }
       const fork = await A.get_tip_header();
       await until("B synced shared ancestor", 300_000, async () => {
@@ -252,14 +257,31 @@ describe("LC-TIP 正常链尖通信", function () {
         const pa = await A.get_peers(), pb = await B.get_peers();
         return !pa.some((p: any) => p.node_id === idB) && !pb.some((p: any) => p.node_id === idA);
       }, Error);
-      for (let i = 0; i < 2; i++) await A.generate_block();
+      for (let offset = 1n; offset <= 2n; offset++) {
+        const height = hex(n(fork.number) + offset);
+        await until(`A fork template ${height}`, 30_000, async () => {
+          const t = await A.get_block_template(); return t.number === height && t.parent_hash === parentA;
+        });
+        const mined = await A.generate_block();
+        parentA = await until(`A canonical fork block ${height}`, 30_000, () => A.get_block_hash(height));
+        assert.equal(parentA, mined, `[2] CKB A：分叉后第 ${offset} 个规范块应为新挖块`);
+      }
       const oldTip = await A.get_tip_header();
       const oldHash = await A.get_block_hash(oldTip.number);
       const adoptedA = await until("light at A tip", 120_000, async () => {
         const tip = await light.get_tip_header(); return tip.hash === oldHash && tip;
       }, Error);
       assert.equal(adoptedA.hash, oldHash, "[2] 轻客户端：重组前应确实采用 A 的规范链尖");
-      for (let i = 0; i < 4; i++) await B.generate_block();
+      let parentB = fork.hash;
+      for (let offset = 1n; offset <= 4n; offset++) {
+        const height = hex(n(fork.number) + offset);
+        await until(`B fork template ${height}`, 30_000, async () => {
+          const t = await B.get_block_template(); return t.number === height && t.parent_hash === parentB;
+        });
+        const mined = await B.generate_block();
+        parentB = await until(`B canonical fork block ${height}`, 30_000, () => B.get_block_hash(height));
+        assert.equal(parentB, mined, `[2] CKB B：分叉后第 ${offset} 个规范块应为新挖块`);
+      }
       const newTip = await B.get_tip_header();
       const newHash = await B.get_block_hash(newTip.number);
       const newParent = await B.get_block_hash(hex(n(newTip.number) - 1n));

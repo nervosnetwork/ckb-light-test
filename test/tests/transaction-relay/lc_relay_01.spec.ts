@@ -115,7 +115,10 @@ describe(CASE_ID, function () {
       const liveOutput = await ckb.get_live_cell(outputPoint, false);
       assert.equal(liveOutput.status, "live", "[5] CKB：新受监控输出应为活 cell");
       assert.equal(confirmed.transaction.outputs[0].capacity, hex(100n * CKB - FEE), "[5] CKB：新输出容量应等于签名交易预期");
-      report.confirmation = { hash: spend.hash, block_hash: canonical, block_number: block.header.number, out_point: outputPoint };
+      const fullFilter = await until("CKB serves the canonical confirmation filter", 90_000,
+        () => ckb.get_block_filter(canonical));
+      report.confirmation = { hash: spend.hash, block_hash: canonical, block_number: block.header.number,
+        out_point: outputPoint, full_filter: fullFilter };
 
       // 6. 等轻端脚本索引追上确认块，核对同 hash、同块及精确新输出。
       report.stage = "light_indexed_relay_output";
@@ -123,7 +126,10 @@ describe(CASE_ID, function () {
         const script = scriptHeight(await light.get_scripts(), watched.script);
         const tip = await light.get_tip_header();
         const tx = await light.get_transaction(spend.hash);
-        report.sync_progress = { stage: "relay", script, tip: tip.hash, status: tx?.tx_status?.status };
+        const connected = await light.get_peers();
+        report.sync_progress = { stage: "relay", script, tip: tip.hash, tip_number: tip.number,
+          status: tx?.tx_status?.status, peers: connected.map(p => ({ id: p.node_id,
+            proved: p.sync_state?.proved_best_known_header?.hash, requested: p.sync_state?.requested_best_known_header?.hash })) };
         return tip.hash === canonical && coversHeight(script, block.header.number)
           && committedIn(tx, spend.hash, canonical);
       }, Error);
