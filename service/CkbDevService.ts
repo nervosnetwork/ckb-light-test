@@ -1,18 +1,23 @@
+import {waitDevScripts} from "./devWait";
 import {
-    ACCOUNT_PRIVATE, CKB_DEV_INDEX_PATH, CKB_DEV_LIGHT_CLIENT_PATH, CKB_DEV_PATH,
+    ACCOUNT_PRIVATE, CKB_DEV_PATH,
     CKB_DEV_RPC_INDEX_URL,
     CKB_DEV_RPC_URL,
-    CKB_LIGHT_RPC_URL, DEV_PATH,
+    CKB_LIGHT_RPC_URL,
     rpcDevCLient
 } from "../config/config";
 import {BI} from "@ckb-lumos/bi";
 import {request} from "./index";
 import {getCellsByRange} from "./txService";
 import {generateAccountFromPrivateKey, TransferService} from "./transfer";
-import {sh, shWithTimeout, shWithTimeOutNotErr} from "./node";
+import {execFile} from "child_process";
+import {resolve} from "path";
+
 import {Sleep} from "./util";
-import {getCellsCapacityRequest, waitScriptsUpdate} from "./lightService";
+import {getCellsCapacityRequest} from "./lightService";
 import {Script} from "@ckb-lumos/base";
+
+const runFile = require("util").promisify(execFile);
 
 export const transferDevService = new  TransferService(CKB_DEV_RPC_URL,CKB_DEV_RPC_INDEX_URL)
 
@@ -24,7 +29,7 @@ export async function cut_miner_and_wait_lightClient_sync(cut_num: number, miner
     await cut_number(cut_num)
     await miner_block_number(miner_num)
     let tip_num = await rpcDevCLient.getTipBlockNumber()
-    await waitScriptsUpdate(BI.from(tip_num))
+    await waitDevScripts(BI.from(tip_num))
 }
 
 export async function compare_cells_result(scriptObject1: Script) {
@@ -86,15 +91,13 @@ export async function truncate(url, hash: string) {
 
 export async function miner_block_until_number(end_number: number) {
 
-    for (let i = 0; i < 10000; i++) {
-        await miner_block()
-        const tip_number = BI.from(await rpcDevCLient.getTipBlockNumber()).toNumber()
-        if (tip_number > end_number) {
-            return
-        }
-        console.log("[miner]current:" + tip_number + ", expected:", end_number)
+    let tip = BI.from(await rpcDevCLient.getTipBlockNumber()).toNumber();
+    while (tip < end_number) {
+        await mineBatch(Math.min(40, end_number - tip));
+        const next = BI.from(await rpcDevCLient.getTipBlockNumber()).toNumber();
+        if (next <= tip) throw new Error(`Miner exited but CKB did not advance: before=${tip} after=${next}`);
+        tip = next;
     }
-
 }
 
 export async function miner_block_number(height: number) {
@@ -117,43 +120,28 @@ export async function getCellsMsg(scriptObject1: Script, url: string) {
 
 
 
-export async function miner_block(kill_port: boolean = true) {
-    if (kill_port) {
-        await shWithTimeOutNotErr("lsof -i:8888 | grep LIS  | awk '{print $2}'| xargs -n1 kill -9", 2000)
-    }
-    await shWithTimeOutNotErr(" cd " + CKB_DEV_PATH + " && ./ckb miner -C dev -l 40 > block.log", 2000)
-    if(kill_port){
-        await shWithTimeOutNotErr("lsof -i:8888 | grep LIS  | awk '{print $2}'| xargs -n1 kill -9", 2000)
-    }
-    await shWithTimeOutNotErr("cat " + CKB_DEV_PATH + "/block.log | grep Found", 1000)
+// Wait for the actual miner process to exit. Killing a shell after two seconds
+// left its child producing blocks while the tests chose a tip or truncated it.
+async function mineBatch(blocks: number) {
+    await runFile(resolve(CKB_DEV_PATH, "ckb"), ["miner", "-C", "dev", "-l", String(blocks)], {
+        cwd: CKB_DEV_PATH, timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
+    });
 }
 
-export async function cleanCkbLightClientEnv() {
-    await sh("cd " + DEV_PATH + " && rm -rf ckb-light-client/target/release/data")
+export async function miner_block() {
+    await mineBatch(40);
 }
 
-export async function stopCkbLightClient() {
-    await shWithTimeOutNotErr("pkill ckb-light-client",1000)
-}
-
-export async function startCkbLightClient() {
-    await sh("cd " + CKB_DEV_LIGHT_CLIENT_PATH +" && RUST_LOG=info,ckb_light_client=trace ./ckb-light-client run --config-file ./config.toml > node.log 2>&1 &")
-}
-
+const devServices = "scripts/ci/legacy-dev-services.sh";
 export async function cleanAndRestartCkbLightClientEnv() {
-    await stopCkbLightClient()
-    await cleanCkbLightClientEnv()
-    await startCkbLightClient()
+    await runFile("sh", [devServices, "restart-light"], {timeout: 180_000});
 }
-
 export async function cleanAllEnv() {
-    await sh("cd " + DEV_PATH + " && sh clean.sh")
+    await runFile("sh", [devServices, "reset"], {timeout: 180_000});
 }
-
 export async function startEnv() {
-    await shWithTimeout("cd " + DEV_PATH + " && sh start.sh", 100_000)
+    await runFile("sh", [devServices, "start"], {timeout: 300_000});
 }
-
 
 export async function checkCKbIndexSync() {
     let acc1 = generateAccountFromPrivateKey(ACCOUNT_PRIVATE);

@@ -68,6 +68,7 @@ export class TransferService {
             outputCells: [transferOutput],
             privKey: options.privKey,
             fee: options.fee,
+            inputCells: options.inputCells,
             lightMode: options.lightMode,
             lightNotInstallCellMode: options.lightNotInstallCellMode
         });
@@ -83,15 +84,15 @@ export class TransferService {
         }
         let collectedSum = BI.from(0);
         const collected: Cell[] = [];
-        const collector = this.defaultIndexer.collector({lock: fromScript, type: "empty"});
-        for await (const cell of collector.collect()) {
+        const cells = options.inputCells || this.defaultIndexer.collector({lock: fromScript, type: "empty"}).collect();
+        for await (const cell of cells) {
             collectedSum = collectedSum.add(cell.cellOutput.capacity);
             collected.push(cell);
-            if (collectedSum >= neededCapacity) break;
+            if (collectedSum.gte(neededCapacity.add(options.fee || FeeRate.NORMAL))) break;
         }
         console.log('total cell balance: ', collectedSum.toString())
 
-        if (collectedSum < neededCapacity) {
+        if (collectedSum.lt(neededCapacity.add(options.fee || FeeRate.NORMAL))) {
             throw new Error("Not enough CKB");
         }
         let fee = options.fee || FeeRate.NORMAL
@@ -217,6 +218,7 @@ export async function capacityOf(address: string): Promise<BI> {
 }
 
 interface transferOptions {
+    inputCells?: Cell[];
     from: string;
     to: string;
     amount: string;

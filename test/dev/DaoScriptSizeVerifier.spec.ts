@@ -1,3 +1,4 @@
+import {waitDevScripts} from "../../service/devWait";
 import {generateAccountFromPrivateKey} from "../../service/transfer";
 import {
     ACCOUNT_PRIVATE,
@@ -15,7 +16,7 @@ import {
     transferDevService
 } from "../../service/CkbDevService";
 import {Sleep} from "../../service/util";
-import {checkScriptsInLightClient, waitScriptsUpdate} from "../../service/lightService";
+import {checkScriptsInLightClient} from "../../service/lightService";
 import {BI} from "@ckb-lumos/bi";
 import {expect} from "chai";
 import {common, dao, deploy, MultisigScript, parseFromInfo} from "@ckb-lumos/common-scripts";
@@ -64,7 +65,7 @@ describe('DaoScriptSizeVerifier', function () {
         }
 
         let tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
     }
 
     before(async () => {
@@ -78,7 +79,7 @@ describe('DaoScriptSizeVerifier', function () {
     it("DaoLockSizeMismatch", async () => {
         await miner_block()
         let tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
         let txSkeleton = TransactionSkeleton({cellProvider: rpcDevIndexClient});
 
         txSkeleton = await dao.deposit(
@@ -94,7 +95,7 @@ describe('DaoScriptSizeVerifier', function () {
         const Sig = key.signRecoverable(message!, ACCOUNT_PRIVATE);
         const tx = sealTransaction(txSkeleton, [Sig]);
         tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
         let depositTx = await send_transaction(tx, CKB_LIGHT_RPC_URL)
         await Sleep(1000)
         await miner_block();
@@ -195,7 +196,7 @@ describe('DaoScriptSizeVerifier', function () {
         let tipHeader = await lightClientRPC.getTipHeader()
         console.log('tip header:', tipHeader.number)
         tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
         let withdrawTxHash = await send_transaction(withdrawTx, CKB_LIGHT_RPC_URL)
         await Sleep(1000)
         await miner_block()
@@ -225,7 +226,7 @@ describe('DaoScriptSizeVerifier', function () {
         let tx2 = sealTransaction(txSkeleton, [Sig2]);
 
         tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
         try {
             await send_transaction(tx2, CKB_LIGHT_RPC_URL);
             expect.fail("should the transaction is immature because of the since requirement")
@@ -234,7 +235,7 @@ describe('DaoScriptSizeVerifier', function () {
         }
         await generate_epochs("0xb4", CKB_DEV_RPC_URL)
         tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
         await send_transaction(tx2, CKB_LIGHT_RPC_URL);
     })
 
