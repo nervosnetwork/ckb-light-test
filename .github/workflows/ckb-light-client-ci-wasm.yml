@@ -58,11 +58,15 @@ jobs:
       - name: run test
         id: ci-test
         run: |
-          npm run test-wasm
+          # Leave the runner time to retain the bridge logs if the browser stops responding.
+          timeout --kill-after=30s 4h npm run test-wasm
 
       - name: Publish reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: jfoa-build-reports-${{ runner.os }}
-          path: mochawesome-report/
+          path: |
+            mochawesome-report/
+            ckb-light-wasm-demo/server.log
+            ckb-light-wasm-demo/ckb-light-client-rpc/rpc.log
