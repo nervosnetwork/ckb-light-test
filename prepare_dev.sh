@@ -27,4 +27,4 @@ fi
 "$base/ckb/target/release/ckb" --version
 "$base/ckb-light-client/target/release/ckb-light-client" --version
 # Only the older test-dev suite uses the long-lived processes prepared by this script.
-if [ "$mode" != --build-only ]; then (cd "$base" && sh -e start.sh); fi
+if [ "$mode" != --build-only ]; then sh "$root/scripts/ci/legacy-dev-services.sh" start; fi

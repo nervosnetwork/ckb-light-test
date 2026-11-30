@@ -31,8 +31,7 @@ jobs:
       # npm 8 would add a newer TypeScript for an optional tooling peer that is
       # absent from the shared lockfile. Keep the legacy runner on the locked tree.
       - run: npm ci --legacy-peer-deps --no-audit --no-fund
-      - name: Start legacy dev services
-        run: sh prepare_dev.sh --start-only
+      # Each legacy suite resets and starts its own fixed-port node pair.
       - name: Run legacy dev tests
         id: legacy
         run: npm run test-dev
@@ -41,5 +40,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: legacy-dev-report-${{ inputs.backend }}
-          path: mochawesome-report/
+          path: |
+            mochawesome-report/
+            tmp/startBlockchain/ckbDevWithIndexAndLightClient/ckb/target/release/dev.log
+            tmp/startBlockchain/ckbDevWithIndexAndLightClient/ckb-light-client/target/release/node.log
           overwrite: true

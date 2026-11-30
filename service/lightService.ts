@@ -1,5 +1,5 @@
 import {BI} from "@ckb-lumos/bi";
-import {CKB_LIGHT_RPC_URL, lightClientRPC} from "../config/config";
+import {CKB_LIGHT_RPC_URL} from "../config/config";
 import {LightClientRPC} from "@ckb-lumos/light-client";
 import {Sleep} from "./util";
 import {request} from "./index";
@@ -125,7 +125,7 @@ export async function waitScriptsUpdate(block_num: BI, ckbLightClient: string = 
 
 
 export async function checkScriptsInLightClient(scripts: Script[], ckbLightClient: string = ckbLightClientRPC) {
-    let res = await lightClientRPC.getScripts()
+    let res = await new LightClientRPC(ckbLightClient).getScripts()
 
     let getScriptList = res.map(result => {
         return {
@@ -135,7 +135,7 @@ export async function checkScriptsInLightClient(scripts: Script[], ckbLightClien
         }
     })
 
-    return scripts.some(checkScript => {
+    return scripts.every(checkScript => {
         return getScriptList.some(getScript => {
             return getScript.codeHash == checkScript.codeHash &&
                 getScript.hashType == checkScript.hashType &&
