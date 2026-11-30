@@ -9,12 +9,10 @@ on:
     inputs:
       ckb_light_client_url:
         type: string
-        description: CKB Light Client repository URL
-        default: 'https://github.com/nervosnetwork/ckb-light-client.git'
+        description: 'Light client HTTPS URL (empty: use .env)'
       ckb_light_client_branch:
         type: string
-        description: Light client branch, tag or commit
-        default: 'develop'
+        description: 'Light client branch, tag or full commit (empty: use .env)'
       ckb_ref:
         type: string
         description: Full node branch, tag or commit (default is the verified baseline)

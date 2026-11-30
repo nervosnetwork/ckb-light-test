@@ -3,7 +3,12 @@
 set -eu
 url=${1:?expected HTTPS repository URL}
 ref=${2:?expected branch, tag or commit}
-case "$url" in https://*) ;; *) echo "expected an HTTPS repository URL" >&2; exit 2;; esac
+# The selected URL is logged and passed to other Actions jobs as one output.
+case "$url" in
+  *[[:space:]]*|*@*) echo "expected a single HTTPS repository URL without credentials" >&2; exit 2;;
+  https://?*/*) ;;
+  *) echo "expected an HTTPS repository URL" >&2; exit 2;;
+esac
 case "$ref" in
   *[!0123456789aAbBcCdDeEfF]*) ;;
   *) if [ "${#ref}" -eq 40 ]; then

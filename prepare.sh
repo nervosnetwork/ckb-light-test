@@ -1,16 +1,18 @@
 #!/bin/sh
 set -eu
-mkdir -p tmp
-cd tmp
-git clone https://github.com/gpBlockchain/startBlockchain.git
-cd startBlockchain
-# Same reviewed fixture revision as the dev-node build.
-git checkout --detach e7e98c5cfe73a7e53ed6a973c3509f1d8a0e6645
-cd ckbLightClient
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$root/scripts/ci/node-sources.sh"
+resolve_light_client "$root"
+fixture="$root/tmp/startBlockchain"
+checkout_fixture "$fixture"
+cd "$fixture/ckbLightClient"
+checkout_at "$PWD/ckb-light-client" "$light_repo" "$light_commit"
 
 # The bundled RocksDB headers use uint64_t without including <cstdint>.
-# Stop on a compilation failure instead of running Mocha against a closed port.
-CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-include cstdint" sh -e prepare.sh
+backend=rocksdb
+if [ -n "${RUSQLITE:-}" ]; then backend=sqlite; fi
+CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-include cstdint" build_native_light_client "$PWD/ckb-light-client" "$backend"
+cp config.toml ckb-light-client/target/release/
 test -x ckb-light-client/target/release/ckb-light-client
 sh -e start.sh
 for attempt in $(seq 1 60); do

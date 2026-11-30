@@ -4,13 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       ckb_light_client_url:
-        description: 'CKB Light Client Repository URL'
+        description: 'Light client HTTPS URL (empty: use .env)'
         required: false
-        default: 'https://github.com/nervosnetwork/ckb-light-client.git'
       ckb_light_client_branch:
-        description: 'CKB Light Client Branch'
+        description: 'Light client branch, tag or full commit (empty: use .env)'
         required: false
-        default: 'develop'
 
 
 
@@ -24,9 +22,27 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Take .env from the ref selected for Run workflow; the old suite itself
+      # stays on roll-back (which predates the shared source configuration).
+      - uses: actions/checkout@v4
+        with:
+          path: source-config
+          persist-credentials: false
+      - name: Select light client for this run
+        env:
+          CKB_LIGHT_CLIENT_URL: ${{ inputs.ckb_light_client_url }}
+          CKB_LIGHT_CLIENT_BRANCH: ${{ inputs.ckb_light_client_branch }}
+        run: |
+          . source-config/scripts/ci/node-sources.sh
+          resolve_light_client "$GITHUB_WORKSPACE/source-config"
+          # The old fixture derives its clone directory from the URL. Stage a
+          # checkout named ckb-light-client so even a renamed fork works.
+          checkout_at "$RUNNER_TEMP/ckb-light-client" "$light_repo" "$light_commit"
+          printf 'CKB_LIGHT_CLIENT_URL=%s\nCKB_LIGHT_CLIENT_BRANCH=%s\n' "$RUNNER_TEMP/ckb-light-client" "$light_commit" >> "$GITHUB_ENV"
       - uses: actions/checkout@v3
         with:
           ref: roll-back
+          path: rollback-suite
       - uses: actions/setup-node@v3
         with:
           node-version: '16'
@@ -46,14 +62,14 @@ jobs:
       - name: test
         id: runtest
         env:
-          CKB_LIGHT_CLIENT_URL: ${{ github.event.inputs.ckb_light_client_url || 'https://github.com/nervosnetwork/ckb-light-client.git' }}
-          CKB_LIGHT_CLIENT_BRANCH: ${{ github.event.inputs.ckb_light_client_branch || 'develop' }}
           RUSQLITE: ${{ matrix.rusqlite && '1' || '' }}
+        working-directory: rollback-suite
         run: |
           npm install --save-dev mocha @types/mocha chai @types/chai
           sh prepare.sh
           cd tmp/startBlockchain/ckbDevWithIndexAndLightClient
           sh prepare.sh
+          test "$(git -C ckb-light-client rev-parse HEAD)" = "$CKB_LIGHT_CLIENT_BRANCH"
           sh start.sh
           cd ../../../
           npm run test-roll-back
@@ -62,4 +78,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jfoa-build-reports-${{ runner.os }}
-          path: mochawesome-report/
+          path: rollback-suite/mochawesome-report/
