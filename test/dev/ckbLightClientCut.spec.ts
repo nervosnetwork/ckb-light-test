@@ -1,3 +1,4 @@
+import {waitDevScripts, waitForDev} from "../../service/devWait";
 import {
     cleanAllEnv,
     cleanAndRestartCkbLightClientEnv,
@@ -15,8 +16,7 @@ import {
     rpcDevCLient, script
 } from "../../config/config";
 import {BI} from "@ckb-lumos/bi";
-import {getTransactionWaitCommit} from "../../service/txService";
-import {checkScriptsInLightClient, getCellsCapacityRequest, waitScriptsUpdate} from "../../service/lightService";
+import {checkScriptsInLightClient, getCellsCapacityRequest} from "../../service/lightService";
 import {Sleep} from "../../service/util";
 
 describe('rollback', function () {
@@ -47,7 +47,7 @@ describe('rollback', function () {
         }
 
         let tip_num = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip_num))
+        await waitDevScripts(BI.from(tip_num))
     }
 
     it("cut 10 ,miner 11 ,check rollback succ", async () => {
@@ -62,7 +62,7 @@ describe('rollback', function () {
             expect(result2).to.be.equal(true)
             await miner_block()
             let tip_num = await rpcDevCLient.getTipBlockNumber()
-            await waitScriptsUpdate(BI.from(tip_num))
+            await waitDevScripts(BI.from(tip_num))
         // }
     })
 
@@ -131,7 +131,7 @@ describe('rollback', function () {
 
 
     async function transfer_cut_and_wait_light_sync(transfer_num: number) {
-        await miner_block(false)
+        await miner_block()
         let begin_tip_num = await rpcDevCLient.getTipBlockNumber()
         let tx = await transferDevService.transfer({
             from: miner.address,
@@ -140,12 +140,13 @@ describe('rollback', function () {
             privKey: ACCOUNT_PRIVATE,
         })
 
-        await getTransactionWaitCommit(tx, CKB_DEV_RPC_URL, 10)
-        await miner_block(false)
-        await miner_block(false)
-        await getTransactionWaitCommit(tx, CKB_DEV_RPC_URL, 10000)
+        await miner_block()
+        await miner_block()
+        const committed = await waitForDev(`full node commits transfer ${tx}`, () => rpcDevCLient.getTransaction(tx),
+            entry => !!entry && entry.txStatus.status === "committed");
+        expect(committed.transaction.hash).to.equal(tx)
         let tip = await rpcDevCLient.getTipBlockNumber()
-        await waitScriptsUpdate(BI.from(tip))
+        await waitDevScripts(BI.from(tip))
         const cap1 = await getCellsCapacityRequest({
             script: acc2.lockScript,
             scriptType: "lock",

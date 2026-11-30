@@ -10,6 +10,7 @@
     "node": ">=10"
   },
   "dependencies": {
+    "@ckb-lumos/base": "v0.20.0-alpha.1",
     "@ckb-lumos/codec": "v0.20.0-alpha.1",
     "@ckb-lumos/light-client": "v0.20.0-alpha.1",
     "@ckb-lumos/lumos": "v0.20.0-alpha.1",
@@ -44,13 +45,14 @@
     "test-dev": "mocha --config test/runners/mocha/.mocharc.dev.jsonc --reporter mochawesome",
     "test-load": "mocha --config  test/runners/mocha/.mocharc.load.jsonc --reporter mochawesome",
     "test-data": "mocha --config  test/runners/mocha/.mocharc.data.jsonc --reporter mochawesome",
-    "test-data-wasm": "USE_LIGHT_CLIENT_WASM=true mocha mocha --config  test/runners/mocha/.mocharc.data.jsonc --reporter mochawesome",
+    "test-data-wasm": "USE_LIGHT_CLIENT_WASM=true mocha --config test/runners/mocha/.mocharc.data.jsonc --reporter mochawesome",
     "test-cli": "mocha --config  test/runners/mocha/.mocharc.cli.jsonc --reporter mochawesome",
     "test-transfer-issue": "mocha --config  test/runners/mocha/.mocharc.issue.jsonc --reporter mochawesome",
     "test-index-panic": "mocha --config test/runners/mocha/.mocharc.index-panic.jsonc --reporter mochawesome",
     "test-roll-back": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --reporter mochawesome",
     "test-roll-back:transfer": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"transfer\"--reporter mochawesome",
     "test-roll-back:cut10": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"cut 10\"--reporter mochawesome",
-    "test-roll-back:cut300": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"cut 300\"--reporter mochawesome"
+    "test-roll-back:cut300": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"cut 300\"--reporter mochawesome",
+    "test:integration": "node test/runners/mocha/integration.cjs"
   }
 }

@@ -43,11 +43,15 @@ jobs:
       - name: run test
         id: ci-test
         run: |
-          npm run test-data
+          # The demo is already built; reset/start its browser worker, not a native process.
+          timeout --kill-after=30s 2h npm run test-data-wasm
 
       - name: Publish reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: jfoa-build-reports-${{ runner.os }}
-          path: mochawesome-report/
+          path: |
+            mochawesome-report/
+            ckb-light-wasm-demo/server.log
+            ckb-light-wasm-demo/ckb-light-client-rpc/rpc.log
