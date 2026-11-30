@@ -22,7 +22,19 @@ describe("LC-TIP 正常链尖通信", function () {
       const ckb = run.startCkbNode();
       await until("CKB ready", 90_000, () => ckb.get_tip_header());
       const genesis = await ckb.get_block_by_number("0x0");
-      for (let i = 0; i < 20; i++) await ckb.generate_block();
+      let parentHash = genesis.header.hash;
+      for (let height = 1; height <= 20; height++) {
+        // generate_block 可能复用旧模板；先等模板指向上一步已确认的规范块。
+        await until(`CKB template for block ${height}`, 30_000, async () => {
+          const template = await ckb.get_block_template();
+          return n(template.number) === BigInt(height) && template.parent_hash === parentHash;
+        });
+        const mined = await ckb.generate_block();
+        const canonicalHash = await until(`CKB canonical block ${height}`, 30_000,
+          () => ckb.get_block_hash(hex(BigInt(height))));
+        assert.equal(canonicalHash, mined, `[1] CKB：高度 ${height} 的规范块应为本次生成的块`);
+        parentHash = canonicalHash;
+      }
       const expected = await ckb.get_tip_header();
       const canonical = await ckb.get_block_hash(expected.number);
       const parent = await ckb.get_block_hash(hex(n(expected.number) - 1n));
