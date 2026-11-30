@@ -1,4 +1,4 @@
-import fetch from "cross-fetch";
+import {readPage} from "../service/legacyRpc";
 import {CKB_LIGHT_RPC_URL, CKB_RPC_URL, lightClientRPC, rpcCLient} from "../config/config";
 import {HexNumber, Script} from "@ckb-lumos/base";
 import {ScriptType} from "@ckb-lumos/light-client/src/type";
@@ -76,23 +76,3 @@ describe('get_transactions', function () {
         });
     }
 });
-
-// Use an abortable HTTP request: a timed-out browser worker must not leave an
-// unbounded HTTP request holding Mocha open. Do not retry or shrink a failed page.
-async function readPage(url: string, method: "get_transactions", key: any, limit: string, cursor: string | undefined, label: string) {
-    const params = cursor === undefined ? [key, "asc", limit] : [key, "asc", limit, cursor];
-    console.log(`${label}: limit=${limit} cursor=${cursor || "<first>"}`);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120_000);
-    try {
-        const response = await fetch(url, {method: "POST", headers: {"content-type": "application/json"}, signal: controller.signal,
-            body: JSON.stringify({id: 1, jsonrpc: "2.0", method, params})});
-        if (!response.ok) throw Error(`HTTP ${response.status}`);
-        const reply = await response.json();
-        if (reply.error) throw Error(JSON.stringify(reply.error));
-        console.log(`${label}: rows=${reply.result.objects.length}`);
-        return reply.result;
-    } catch (err) {
-        throw Error(`${label} limit=${limit} cursor=${cursor || "<first>"}: ${err.message}`);
-    } finally { clearTimeout(timer); }
-}
