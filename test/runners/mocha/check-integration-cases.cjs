@@ -4,7 +4,6 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 const Mocha = require("mocha");
 const checkCaseStyle = require("./check-case-style.cjs");
-const { allowedPending, caseIds } = require("./native-pending.cjs");
 const root = path.resolve(__dirname, "../../..");
 process.chdir(root);
 require("./init.integration.js");
@@ -34,7 +33,7 @@ for (const [surface, name] of [["native", ".mocharc.integration.jsonc"], ["brows
   const pending = [];
   const registered = new Map();
   mocha.suite.eachTest(test => {
-    const ids = caseIds(test);
+    const ids = [...new Set(test.fullTitle().match(/\bLC-[A-Z][A-Z0-9-]*-\d+\b/g) || [])];
     assert.equal(ids.length, 1, `expected one stable ID in ${test.fullTitle()}`);
     const [id] = ids;
     assert(!seen.has(id), `${id} registered more than once (${seen.get(id)} and ${surface})`);
@@ -52,10 +51,8 @@ for (const [surface, name] of [["native", ".mocharc.integration.jsonc"], ["brows
     assert.deepEqual(tags.sort(), (registered.get(file) || []).sort(), `${file}: mapping and registered IDs differ`);
   }
   assert(count > 0, `${surface} has no registered tests`);
-  assert.deepEqual(pending.sort(), surface === "native" ? [...allowedPending].sort() : [],
-    `${surface}: pending cases differ from the approved skips`);
-  console.log(`${surface}: ${count} registered, ${count - pending.length} active, ${pending.length} pending` +
-    (pending.length ? ` (${pending.join(", ")})` : ""));
+  assert.deepEqual(pending, [], `${surface}: registered integration cases must not be pending`);
+  console.log(`${surface}: ${count} registered, ${count} active, 0 pending`);
 }
 assert.deepEqual([...seen.keys()].sort(), [...implemented.keys()].sort(), "registered IDs differ from implemented review rows");
 console.log(`${seen.size} unique mapped cases; registration only, no test bodies executed`);

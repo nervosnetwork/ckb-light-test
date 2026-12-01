@@ -43,5 +43,5 @@ npm run test:integration -- --fgrep LC-STORE-       # 一个模块
 - **手动回滚：** [ckb-light-client-roll-back](.github/workflows/ckb-light-client-roll-back.yml) 与本地 `npm run test-roll-back` 运行同一套历史参数（13/14 短叉、300/400 长叉、1500 高度后两次 900 CKB 转账回滚）。全节点内置索引器追到新链哈希后再作比较，无需另起 indexer。常规 `test-dev` 仍保留原来的长叉跳过。
 - **浏览器：** IndexedDB 是独立部署，不算作 native 双后端之一。构建 native 程序后，在仓库根目录执行 `sh scripts/ci/build-dev-node.sh browser`（同样读取 `.env`，需要 Rust、Node 和 clang），准备 Chrome，再运行 `npm run test:integration -- --browser`。CI 单独收集这类用例一次；没有真实浏览器或配套 JS bundle 应报告前置条件缺失，不以跳过算成功。
 - **新增用例：** 在 `test/tests/` 的模块目录放 `*.spec.ts`（浏览器为 `*.browser.spec.ts`），让标题、`TEST-MAP` 和评审表共用稳定 Case ID。无需新增 npm 命令或 CI 步骤。`node test/runners/mocha/check-integration-cases.cjs` 可单独核对登记和映射，不启动节点。
-- **暂时跳过：** 原生回归保留 `LC-STORE-006`、`LC-STORE-007` 的断言，两个后端均报告为 pending，不启动这两例的节点。原因及恢复步骤见[存储用例说明](reviews/normal-communication/05-storage-pagination.md)；其他用例意外跳过仍会使 CI 失败。
+- **跳过策略：** 正常通信集成用例必须实跑。RocksDB、SQLite 都运行换链用例 `LC-STORE-006` 和 `LC-STORE-007`；原生和浏览器集成套件中出现 pending 即失败。
 - **结果：** 每个实际运行的用例在系统临时目录（CI 为 `RUNNER_TEMP`）的 `ckb-light-integration/<case-id>/run-*/` 留下 `result.json`、RPC 记录和节点日志；浏览器用例使用同层的 `ckb-light-integration-browser/`，另存浏览器调用记录。CI 按后端保存结果，失败时另存诊断。用例被收集或在评审表中勾选不代表运行通过。
