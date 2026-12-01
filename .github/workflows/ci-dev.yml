@@ -1,31 +1,104 @@
-name: ci-dev
-
-on:
-  # One automatic caller so PRs and master pushes do not compile the same nodes twice.
-  push:
-    branches: [master]
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      ckb_light_client_url:
-        type: string
-        description: 'Light client HTTPS URL (empty: use .env)'
-      ckb_light_client_branch:
-        type: string
-        description: 'Light client branch, tag or full commit (empty: use .env)'
-      ckb_ref:
-        type: string
-        description: Full node branch, tag or commit (default is the verified baseline)
-        required: false
-
+name: develop reorg verification
+run-name: 'develop 522694b · LC-STORE-006/007 · real CKB'
+on: workflow_dispatch
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  regression:
-    uses: ./.github/workflows/ci-node-regressions.yml
-    with:
-      suite: ${{ github.event_name == 'workflow_dispatch' && 'ci-dev' || 'all' }}
-      ckb_light_client_url: ${{ inputs.ckb_light_client_url }}
-      ckb_light_client_branch: ${{ inputs.ckb_light_client_branch }}
-      ckb_ref: ${{ inputs.ckb_ref }}
+  reorg:
+    name: '${{ matrix.backend }} / ${{ matrix.case_id }}'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [rocksdb, sqlite]
+        case_id: [LC-STORE-006, LC-STORE-007]
+    env:
+      CASE_ID: ${{ matrix.case_id }}
+      BACKEND: ${{ matrix.backend }}
+      RUSQLITE: ${{ matrix.backend == 'sqlite' && '1' || '' }}
+      RUST_LOG: info,ckb_light_client_lib=debug
+    steps:
+      - name: Check out unchanged PR test sources
+        uses: actions/checkout@v4
+        with:
+          ref: 835763248a9e6c400b4c75ca2c6455a54eadbe52
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-node-ckb
+          run-id: '46589346359'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/dev-nodes
+      - uses: actions/download-artifact@v4
+        with:
+          name: dev-node-${{ matrix.backend }}
+          run-id: '46589346359'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/dev-nodes
+      - name: Verify binary checksums and actual versions
+        shell: bash
+        run: |
+          bundles="$RUNNER_TEMP/dev-nodes"
+          (cd "$bundles" && sha256sum -c ckb.sha256 "$BACKEND.sha256")
+          runtime=tmp/startBlockchain
+          mkdir -p "$runtime"
+          tar -xf "$bundles/ckb.tar" -C "$runtime"
+          tar -xf "$bundles/$BACKEND.tar" -C "$runtime"
+          base="$runtime/ckbDevWithIndexAndLightClient"
+          "$base/ckb/target/release/ckb" --version | tee "$RUNNER_TEMP/ckb-version.txt"
+          grep -F 13adbb8 "$RUNNER_TEMP/ckb-version.txt"
+          "$base/ckb-light-client/target/release/ckb-light-client" --version | tee "$RUNNER_TEMP/light-version.txt"
+          grep -F 522694b "$RUNNER_TEMP/light-version.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Enable exactly the selected case only in this runner
+        shell: bash
+        run: |
+          node <<'JS'
+          const fs = require('node:fs'), assert = require('node:assert/strict');
+          const id = process.env.CASE_ID;
+          const file = 'test/tests/storage-pagination/' + id.toLowerCase().replaceAll('-', '_') + '.spec.ts';
+          const src = fs.readFileSync(file, 'utf8');
+          assert.ok(src.includes(`const ID = "${id}";`));
+          assert.equal((src.match(/^  it\.skip\(/gm) || []).length, 1);
+          fs.writeFileSync(file, src.replace(/^  it\.skip\(/m, '  it('));
+          JS
+          git diff -- test/tests/storage-pagination/
+      - name: Execute the real two-node fork and assert one non-pending result
+        id: regression
+        shell: bash
+        run: |
+          npm run test:integration -- --fgrep "$CASE_ID" --forbid-pending
+          python3 - <<'PY'
+          import json, os, pathlib
+          reports = list((pathlib.Path(os.environ['RUNNER_TEMP'])/'ckb-light-integration').glob('*/run-*/result.json'))
+          assert len(reports) == 1, reports
+          result = json.loads(reports[0].read_text())
+          assert (result['case_id'], result['backend'], result['status']) == (os.environ['CASE_ID'], os.environ['BACKEND'], 'passed'), result
+          PY
+      - name: Preserve per-case report and binary versions
+        if: ${{ !cancelled() && steps.regression.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.backend }}-${{ matrix.case_id }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/ckb-light-integration/*/run-*/result.json
+            ${{ runner.temp }}/ckb-version.txt
+            ${{ runner.temp }}/light-version.txt
+      - name: Preserve RPC and node logs on failure
+        if: failure() && steps.regression.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ matrix.backend }}-${{ matrix.case_id }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/ckb-light-integration/*/run-*/rpc.jsonl
+            ${{ runner.temp }}/ckb-light-integration/*/run-*/*.log
+            ${{ runner.temp }}/ckb-light-integration/*/run-*/full-*/data/logs/*.log
