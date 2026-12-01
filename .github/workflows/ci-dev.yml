@@ -25,7 +25,7 @@ jobs:
   regression:
     uses: ./.github/workflows/ci-node-regressions.yml
     with:
-      suite: ${{ github.event_name == 'workflow_dispatch' && 'ci-dev' || 'all' }}
+      suite: all
       ckb_light_client_url: ${{ inputs.ckb_light_client_url }}
       ckb_light_client_branch: ${{ inputs.ckb_light_client_branch }}
       ckb_ref: ${{ inputs.ckb_ref }}
