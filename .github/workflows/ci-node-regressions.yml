@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       suite:
-        description: all, ci-dev or ci-integration
+        description: all, ci-dev, ci-integration or rollback
         type: string
         required: true
       ckb_light_client_url:
@@ -77,6 +77,7 @@ jobs:
     needs: [ckb, rocksdb]
     uses: ./.github/workflows/ci-dev-tests.yml
     with:
+      rollback_only: ${{ inputs.suite == 'rollback' }}
       backend: rocksdb
 
   dev-sqlite:
@@ -85,11 +86,12 @@ jobs:
     needs: [ckb, sqlite]
     uses: ./.github/workflows/ci-dev-tests.yml
     with:
+      rollback_only: ${{ inputs.suite == 'rollback' }}
       backend: sqlite
 
   integration-rocksdb:
     name: ci-integration / RocksDB
-    if: inputs.suite != 'ci-dev'
+    if: inputs.suite == 'all' || inputs.suite == 'ci-integration'
     needs: [revisions, ckb, rocksdb]
     uses: ./.github/workflows/ci-integration-tests.yml
     with:
@@ -99,7 +101,7 @@ jobs:
 
   integration-sqlite:
     name: ci-integration / SQLite
-    if: inputs.suite != 'ci-dev'
+    if: inputs.suite == 'all' || inputs.suite == 'ci-integration'
     needs: [revisions, ckb, sqlite]
     uses: ./.github/workflows/ci-integration-tests.yml
     with:

@@ -1,5 +1,5 @@
 name: Install shared dev nodes
-description: Restore the full node and the selected light client from this run at the fixed dev paths.
+description: Restore the two executables to their fixed dev paths; fixture configs come from this checkout.
 inputs:
   backend:
     description: rocksdb or sqlite
@@ -15,7 +15,7 @@ runs:
       with:
         name: dev-node-${{ inputs.backend }}
         path: ${{ runner.temp }}/dev-nodes
-    - name: Verify checksums and restore executable modes and fixture files
+    - name: Verify checksums and restore the two executables
       shell: bash
       env:
         BACKEND: ${{ inputs.backend }}

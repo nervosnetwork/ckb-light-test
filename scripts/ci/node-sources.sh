@@ -50,10 +50,6 @@ checkout_at() (
   printf '%s: %s\n' "$directory" "$(git -C "$directory" rev-parse HEAD)"
 )
 
-checkout_fixture() {
-  checkout_at "$1" https://github.com/gpBlockchain/startBlockchain.git e7e98c5cfe73a7e53ed6a973c3509f1d8a0e6645
-}
-
 build_native_light_client() (
   cd "$1"
   case "$2" in

@@ -3,6 +3,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 base=$root/tmp/startBlockchain/ckbDevWithIndexAndLightClient
+configs=$root/fixtures/dev
 full=$base/ckb/target/release
 light=$base/ckb-light-client/target/release
 rpc() {
@@ -49,11 +50,11 @@ start_light() {
 start_full() {
   idle_port 8114; idle_port 9000
   if [ ! -d "$full/dev" ]; then "$full/ckb" init --chain dev -C "$full/dev"; fi
-  cp "$base/ckb.toml" "$base/ckb-miner.toml" "$full/dev/"
+  cp "$configs/ckb.toml" "$configs/ckb-miner.toml" "$full/dev/"
   (cd "$full" && exec "$full/ckb" run -C dev) </dev/null >"$full/dev.log" 2>&1 &
   pid=$!; echo "$pid" > "$full/ckb.pid"
   node_id=$(wait_rpc 8114 local_node_info '.result.node_id' "$pid" "$full/dev.log")
-  sed "s/need-replace-boot-node-id/$node_id/" "$base/config.toml" > "$light/config.toml"
+  sed "s/need-replace-boot-node-id/$node_id/" "$configs/ckb-light-client.toml" > "$light/config.toml"
   start_light
 }
 snapshot() {

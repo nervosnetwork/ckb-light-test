@@ -21,6 +21,10 @@ import {Sleep} from "../../service/util";
 
 describe('rollback', function () {
 
+    // Manual test-roll-back keeps all three scenarios from the historical roll-back suite.
+    // The regular PR test-dev retains its shorter fork and its one pre-existing skip.
+    const historical = process.env.CKB_ROLLBACK_PROFILE === "historical";
+    const deepRollback = historical ? it : it.skip;
     this.timeout(10000000)
     let miner = generateAccountFromPrivateKey(ACCOUNT_PRIVATE)
     let acc2 = generateAccountFromPrivateKey(ACCOUNT_PRIVATE2);
@@ -51,53 +55,54 @@ describe('rollback', function () {
     }
 
     it("cut 10 ,miner 11 ,check rollback succ", async () => {
+        if (historical) await cleanAndRestartCkbLightClientEnv()
         await miner_block_until_number(1050)
         await initLightClient()
-        // for (let i = 0; i < 100; i++) {
-        //     console.log("current idx:", i)
-            const result = await compare_cells_result(miner.lockScript)
-            await cut_miner_and_wait_lightClient_sync(3, 5)
-            const result2 = await compare_cells_result(miner.lockScript)
-            expect(result).to.be.equal(true)
-            expect(result2).to.be.equal(true)
-            await miner_block()
-            let tip_num = await rpcDevCLient.getTipBlockNumber()
-            await waitDevScripts(BI.from(tip_num))
-        // }
-    })
-
-    it.skip("cut 300 ,miner 400,check roll back", async () => {
-        await cleanAndRestartCkbLightClientEnv()
-        await miner_block_until_number(500)
-        await initLightClient()
-
-        // for (let i = 0; i < 100; i++) {
         const result = await compare_cells_result(miner.lockScript)
-        await cut_miner_and_wait_lightClient_sync(300, 400)
+        if (historical) await cut_miner_and_wait_lightClient_sync(13, 14)
+        else await cut_miner_and_wait_lightClient_sync(3, 5)
         const result2 = await compare_cells_result(miner.lockScript)
         expect(result).to.be.equal(true)
         expect(result2).to.be.equal(true)
-        // }
+        if (!historical) {
+            await miner_block()
+            await waitDevScripts(BI.from(await rpcDevCLient.getTipBlockNumber()))
+        }
     })
 
+    deepRollback("cut 300 ,miner 400,check roll back", async () => {
+        await cleanAndRestartCkbLightClientEnv()
+        await miner_block_until_number(500)
+        await initLightClient()
+        const result = await compare_cells_result(miner.lockScript)
+        await cut_miner_and_wait_lightClient_sync(300, 400)
+        const tip = await rpcDevCLient.getTipHeader()
+        await waitForDev("built-in indexer follows the replacement chain", () => rpcDevCLient.getIndexerTip(),
+            index => !!index && index.blockHash === tip.hash)
+        const result2 = await compare_cells_result(miner.lockScript)
+        expect(result).to.be.equal(true)
+        expect(result2).to.be.equal(true)
+    })
 
     it("transfer roll back ", async () => {
-        // await miner_block_until_number(1100)
+        if (historical) await miner_block_until_number(1500)
         await cleanAndRestartCkbLightClientEnv()
         await Sleep(3000);
         await initLightClient()
-        await miner_block()
+        if (!historical) await miner_block()
         for (let i = 0; i < 2; i++) {
-            await transfer_cut_and_wait_light_sync(80)
-            let compareMiner = await compare_cells_result(miner.lockScript)
-            let compareTo = await compare_cells_result(acc2.lockScript)
-            let result = await getCapMsg()
+            await transfer_cut_and_wait_light_sync(historical ? 900 : 80)
+            if (historical) {
+                const tip = await rpcDevCLient.getTipHeader()
+                await waitForDev("built-in indexer follows the replacement chain", () => rpcDevCLient.getIndexerTip(),
+                    index => !!index && index.blockHash === tip.hash)
+            }
+            await compare_cells_result(miner.lockScript)
+            await compare_cells_result(acc2.lockScript)
+            const result = await getCapMsg()
             console.log("result:", result)
-            // expect(compareMiner).to.be.equal(true)
-            // expect(compareTo).to.be.equal(true)
             expect(result.acc2_light).to.be.equal(result.acc2_index)
         }
-
     })
 
     async function getCapMsg() {

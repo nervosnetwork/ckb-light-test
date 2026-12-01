@@ -10,72 +10,13 @@ on:
         description: 'Light client branch, tag or full commit (empty: use .env)'
         required: false
 
-
+permissions:
+  contents: read
 
 jobs:
-  npm-install-1:
-    strategy:
-      fail-fast: false
-      matrix:
-        net: ['testnet_v1']
-        rusqlite: [true, false]
-    runs-on: ubuntu-latest
-
-    steps:
-      # Take .env from the ref selected for Run workflow; the old suite itself
-      # stays on roll-back (which predates the shared source configuration).
-      - uses: actions/checkout@v4
-        with:
-          path: source-config
-          persist-credentials: false
-      - name: Select light client for this run
-        env:
-          CKB_LIGHT_CLIENT_URL: ${{ inputs.ckb_light_client_url }}
-          CKB_LIGHT_CLIENT_BRANCH: ${{ inputs.ckb_light_client_branch }}
-        run: |
-          . source-config/scripts/ci/node-sources.sh
-          resolve_light_client "$GITHUB_WORKSPACE/source-config"
-          # The old fixture derives its clone directory from the URL. Stage a
-          # checkout named ckb-light-client so even a renamed fork works.
-          checkout_at "$RUNNER_TEMP/ckb-light-client" "$light_repo" "$light_commit"
-          printf 'CKB_LIGHT_CLIENT_URL=%s\nCKB_LIGHT_CLIENT_BRANCH=%s\n' "$RUNNER_TEMP/ckb-light-client" "$light_commit" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v3
-        with:
-          ref: roll-back
-          path: rollback-suite
-      - uses: actions/setup-node@v3
-        with:
-          node-version: '16'
-      - name: Get yarn cache directory path
-        id: yarn-cache-dir-path
-        run: echo "::set-output name=dir::$(yarn cache dir)"
-      - name: Node Cache
-        uses: actions/cache@v4
-        id: npm-and-yarn-cache # use this to check for `cache-hit` (`steps.yarn-cache.outputs.cache-hit != 'true'`)
-        with:
-          path: |
-            ${{ steps.yarn-cache-dir-path.outputs.dir }}
-            ~/.npm
-          key: ${{ runner.os }}-node_modules-${{ hashFiles('/home/runner/work/**/package-lock.json', '/home/runner/work/**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-node_modules-
-      - name: test
-        id: runtest
-        env:
-          RUSQLITE: ${{ matrix.rusqlite && '1' || '' }}
-        working-directory: rollback-suite
-        run: |
-          npm install --save-dev mocha @types/mocha chai @types/chai
-          sh prepare.sh
-          cd tmp/startBlockchain/ckbDevWithIndexAndLightClient
-          sh prepare.sh
-          test "$(git -C ckb-light-client rev-parse HEAD)" = "$CKB_LIGHT_CLIENT_BRANCH"
-          sh start.sh
-          cd ../../../
-          npm run test-roll-back
-      - name: Publish reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: jfoa-build-reports-${{ runner.os }}
-          path: rollback-suite/mochawesome-report/
+  regression:
+    uses: ./.github/workflows/ci-node-regressions.yml
+    with:
+      suite: rollback
+      ckb_light_client_url: ${{ inputs.ckb_light_client_url }}
+      ckb_light_client_branch: ${{ inputs.ckb_light_client_branch }}

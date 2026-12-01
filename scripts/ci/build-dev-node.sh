@@ -2,13 +2,11 @@
 # Build exactly one product; kept common to local setup and Actions producers.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-fixture="$root/tmp/startBlockchain"
-base="$fixture/ckbDevWithIndexAndLightClient"
+base="$root/tmp/startBlockchain/ckbDevWithIndexAndLightClient"
 . "$root/scripts/ci/node-sources.sh"
 
 case "${1:-}" in
   ckb)
-    checkout_fixture "$fixture"
     checkout_at "$base/ckb" https://github.com/nervosnetwork/ckb.git "${CKB_REF:-13adbb869278662c5b79a0d62c066281451f5e3e}"
     cd "$base/ckb"
     make build
