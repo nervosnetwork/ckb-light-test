@@ -4,6 +4,8 @@ const services = 'scripts/ci/legacy-dev-services.sh';
 exports.mochaHooks = {
   afterEach() {
     if (this.currentTest.state === 'failed') {
+      // Collecting a failed node's RPCs may exceed Mocha's default 2s hook timeout.
+      this.timeout(20_000); // diagnostic subprocess below is independently capped at 15s
       console.error(`Legacy dev diagnostic: ${this.currentTest.fullTitle()}`);
       spawnSync('sh', [services, 'status'], {stdio: 'inherit', timeout: 15_000});
     }
