@@ -4,7 +4,16 @@ import { isolateNodeNetwork } from "./node_network";
 
 const SYNC_MS = 300_000;
 const FETCH_MS = 300_000;
-const HISTORY = 112;
+// 近期证明窗口为 100 块；先确认不超过 64 块的一段，再让 A 继续出块。
+// H/T 后再确认 112 块，使目标离开近期窗口；这两个数均是夹具参数，不是运行结果。
+const SYNC_STEP = 64n;
+const HISTORY_DEPTH = 112n;
+
+function* historyCheckpoints(finalHeight: bigint) {
+  for (let height = SYNC_STEP; height < finalHeight; height += SYNC_STEP) yield height;
+  yield finalHeight;
+}
+
 const peerIds = (peers: any[]) => peers.map(peer => peer.node_id);
 const txBody = (tx: any) => tx?.transaction;
 
@@ -14,7 +23,7 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
   // TEST-MAP: LC-RETRY-01
   it("LC-RETRY-01 原节点优雅重启后无需重新登记即可取得区块头", async () => {
     // 1. 启动 A 与只连接 A 的轻客户端，确认同链和唯一连接。
-    // 2. 在 A 挖出历史头 H 与后续块，确认轻端同步但未缓存 H。
+    // 2. A 分段挖块，每段等轻端接受同一链尖，确认历史头 H 已离开近期窗口且未缓存。
     // 3. 优雅停 A，在无 peer 时仅登记一次 H，确认状态为 added 且只读仍为空。
     // 4. 重启原 A 并正常挖块，确认唯一已证明 peer 与新链尖，仅读取 H 至完整一致。
     // 5. 再优雅停 A，确认断连后本地 H 仍与全节点快照一致。
@@ -34,18 +43,28 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       });
       assert.deepEqual(peerIds(initialPeers), [idA], "[1] 轻客户端：唯一 peer 应为 A");
 
-      // 2. 在 A 挖出历史头 H 与后续块，确认轻端同步但未缓存 H。
+      // 2. A 分段挖块，每段等轻端接受同一链尖，确认历史头 H 已离开近期窗口且未缓存。
       run.report.stage = "prepare_history";
-      await a.generate_block();
+      let oldTip = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(1n + HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(oldTip.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          oldTip = await a.get_tip_header();
+        }
+        assert.equal(BigInt(oldTip.number), height, `[2] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: oldTip.number, hash: oldTip.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       const hHash = await a.get_block_hash("0x1");
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
       const expected = await a.get_header(hHash);
-      const oldTip = await a.get_tip_header();
       assert.equal(expected.hash, hHash, "[2] A：历史头应与该高度主链哈希一致");
-      await until("light accepted A tip", SYNC_MS, async () => {
-        const tip = await light.get_tip_header();
-        return tip.hash === oldTip.hash && tip;
-      });
       const before = await light.get_header(hHash);
       assert.equal(before, null, "[2] 轻客户端：登记前 H 应未缓存");
       run.report.target = { hash: hHash, number: expected.number, old_tip: oldTip.hash };
@@ -101,7 +120,7 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
   // TEST-MAP: LC-RETRY-02
   it("LC-RETRY-02 原节点优雅重启后无需重新登记即可取得交易", async () => {
     // 1. 启动 A 与只连接 A 的轻客户端，确认同链和唯一连接。
-    // 2. 在 A 创建并确认 T，再挖后续块，确认轻端同步但未缓存 T。
+    // 2. A 确认 T 后分段挖块，每段等轻端接受同一链尖，确认历史交易 T 未缓存。
     // 3. 优雅停 A，在无 peer 时仅登记一次 T，确认 added 且只读仍未知。
     // 4. 重启 A 并正常挖块，确认唯一已证明 peer，仅读取 T 至交易体和提交块一致。
     await withNodeWorkspace("LC-RETRY-02", async run => {
@@ -120,14 +139,15 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       });
       assert.deepEqual(peerIds(initialPeers), [idA], "[1] 轻客户端：唯一 peer 应为 A");
 
-      // 2. 在 A 创建并确认 T，再挖后续块，确认轻端同步但未缓存 T。
+      // 2. A 确认 T 后分段挖块，每段等轻端接受同一链尖，确认历史交易 T 未缓存。
       run.report.stage = "prepare_transaction";
       const { chainConfig, genesisCell } = devFunding(genesis, run.funder);
       const t = await buildCreation(genesisCell, run.funder, run.watched, chainConfig);
       const submitted = await a.send_transaction(t.raw);
       assert.equal(submitted, t.hash, "[2] A：提交 T 应返回本地构造的哈希");
-      const confirmed = await until("T committed", SYNC_MS, async () => {
-        await a.generate_block();
+      const confirmed = await until("T committed within the first sync segment", SYNC_MS, async () => {
+        const tip = await a.get_tip_header();
+        if (BigInt(tip.number) < SYNC_STEP) await a.generate_block();
         const value = await a.get_transaction(t.hash);
         return value?.tx_status?.status === "committed" && value;
       });
@@ -135,12 +155,23 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       const canonical = await a.get_block_hash(block.header.number);
       assert.equal(confirmed.tx_status.block_hash, canonical, "[2] A：T 的确认块应为该高度主链块");
       assert.ok(block.transactions.some((row: any) => row.hash === t.hash), "[2] A：确认块应包含 T");
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
-      const oldTip = await a.get_tip_header();
-      await until("light accepted A tip", SYNC_MS, async () => {
-        const tip = await light.get_tip_header();
-        return tip.hash === oldTip.hash && tip;
-      });
+      let oldTip = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(BigInt(block.header.number) + HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(oldTip.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          oldTip = await a.get_tip_header();
+        }
+        assert.equal(BigInt(oldTip.number), height, `[2] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: oldTip.number, hash: oldTip.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       const before = await light.get_transaction(t.hash);
       assert.equal(txBody(before), null, "[2] 轻客户端：T 应尚无交易体");
       assert.equal(before.tx_status.status, "unknown", "[2] 轻客户端：T 应尚未知晓");
@@ -190,7 +221,7 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
   // TEST-MAP: LC-RETRY-03
   it("LC-RETRY-03 A 离线后同链 B 接替并完成区块头", async () => {
     // 1. 启动同创世 A、B 和只连接 A 的轻客户端，确认两节点可正常互联。
-    // 2. A 挖出历史头 H 并同步到 B 与轻端，确认 H 未缓存。
+    // 2. A 分段挖块并逐段等轻端同步，确认 B 与 A 同链、历史头 H 未缓存。
     // 3. 优雅停 A，在无 peer 时只登记一次 H，确认 added。
     // 4. 只让 B 连轻端并挖新块，确认 B 唯一且已证明，仅读到与 B 相同的完整 H。
     // 5. 优雅停 B，确认离线后 H 仍保留。
@@ -219,23 +250,33 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       await until("restarted B RPC", 90_000, () => b.get_tip_header());
       await b.add_node(idA, run.p2pAddress("A"));
 
-      // 2. A 挖出历史头 H 并同步到 B 与轻端，确认 H 未缓存。
+      // 2. A 分段挖块并逐段等轻端同步，确认 B 与 A 同链、历史头 H 未缓存。
       run.report.stage = "prepare_same_chain";
-      await a.generate_block();
+      let oldTip = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(1n + HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(oldTip.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          oldTip = await a.get_tip_header();
+        }
+        assert.equal(BigInt(oldTip.number), height, `[2] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: oldTip.number, hash: oldTip.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       const hHash = await a.get_block_hash("0x1");
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
       const expected = await a.get_header(hHash);
-      const oldTip = await a.get_tip_header();
       await until("B accepted A tip", SYNC_MS, async () => {
         const tip = await b.get_tip_header();
         return tip.hash === oldTip.hash && tip;
       });
       const bHash = await b.get_block_hash(expected.number);
       assert.equal(bHash, hHash, "[2] B：H 应在两节点共同主链");
-      await until("light accepted A tip", SYNC_MS, async () => {
-        const tip = await light.get_tip_header();
-        return tip.hash === oldTip.hash && tip;
-      });
       const before = await light.get_header(hHash);
       assert.equal(before, null, "[2] 轻客户端：H 应尚未缓存");
       run.report.target = { hash: hHash, number: expected.number, old_tip: oldTip.hash };
@@ -289,7 +330,7 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
   // TEST-MAP: LC-RETRY-04
   it("LC-RETRY-04 A 离线后同链 B 接替并完成交易", async () => {
     // 1. 启动同创世 A、B 和只连接 A 的轻客户端，并正常互联全节点。
-    // 2. A 创建确认 T 并挖后续块，B 与轻端跟上且轻端未缓存 T。
+    // 2. A 确认 T 后分段挖块并逐段等轻端同步，确认 B 上的 T 一致而轻端尚未知晓 T。
     // 3. 优雅停 A，在无 peer 时只登记一次 T，确认 added。
     // 4. B 正常挖新块并连接轻端，确认 B 唯一且已证明，仅读到完整已提交 T。
     await withNodeWorkspace("LC-RETRY-04", async run => {
@@ -317,14 +358,15 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       await until("restarted B RPC", 90_000, () => b.get_tip_header());
       await b.add_node(idA, run.p2pAddress("A"));
 
-      // 2. A 创建确认 T 并挖后续块，B 与轻端跟上且轻端未缓存 T。
+      // 2. A 确认 T 后分段挖块并逐段等轻端同步，确认 B 上的 T 一致而轻端尚未知晓 T。
       run.report.stage = "prepare_same_chain_transaction";
       const { chainConfig, genesisCell } = devFunding(genesisA, run.funder);
       const t = await buildCreation(genesisCell, run.funder, run.watched, chainConfig);
       const submitted = await a.send_transaction(t.raw);
       assert.equal(submitted, t.hash, "[2] A：提交 T 应返回本地哈希");
-      const confirmed = await until("T committed", SYNC_MS, async () => {
-        await a.generate_block();
+      const confirmed = await until("T committed within the first sync segment", SYNC_MS, async () => {
+        const tip = await a.get_tip_header();
+        if (BigInt(tip.number) < SYNC_STEP) await a.generate_block();
         const value = await a.get_transaction(t.hash);
         return value?.tx_status?.status === "committed" && value;
       });
@@ -332,8 +374,23 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       const canonical = await a.get_block_hash(block.header.number);
       assert.equal(canonical, confirmed.tx_status.block_hash, "[2] A：T 应属于主链块");
       assert.ok(block.transactions.some((row: any) => row.hash === t.hash), "[2] A：确认块应包含 T");
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
-      const oldTip = await a.get_tip_header();
+      let oldTip = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(BigInt(block.header.number) + HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(oldTip.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          oldTip = await a.get_tip_header();
+        }
+        assert.equal(BigInt(oldTip.number), height, `[2] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: oldTip.number, hash: oldTip.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       await until("B accepted A tip", SYNC_MS, async () => {
         const tip = await b.get_tip_header();
         return tip.hash === oldTip.hash && tip;
@@ -341,10 +398,6 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       const bTx = await b.get_transaction(t.hash);
       assert.deepEqual(bTx.transaction, confirmed.transaction, "[2] B：同链 T 的交易体应与 A 一致");
       assert.equal(bTx.tx_status.block_hash, canonical, "[2] B：T 的提交块应与 A 一致");
-      await until("light accepted A tip", SYNC_MS, async () => {
-        const tip = await light.get_tip_header();
-        return tip.hash === oldTip.hash && tip;
-      });
       const before = await light.get_transaction(t.hash);
       assert.equal(txBody(before), null, "[2] 轻客户端：T 应尚无交易体");
       assert.equal(before.tx_status.status, "unknown", "[2] 轻客户端：T 应尚未知晓");
@@ -390,13 +443,13 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
 
   // TEST-MAP: LC-RETRY-05
   it("LC-RETRY-05 换到较重分叉后共同前缀区块头继续完成", async () => {
-    // 1. 启动同创世 A、B 和只连接 A 的轻客户端，先同步共同前缀。
+    // 1. 启动同创世 A、B 和起初只连 A 的轻端，分段确认包含历史头 H 的共同前缀。
     // 2. 断开 A/B 并分别正常挖出两条有效分叉，确认 B 较重、轻端已接受 A，且 H 未缓存。
     // 3. 优雅停 A，在无 peer 时仅登记共同前缀 H，确认 added。
     // 4. 只让 B 连接轻端，确认公开 tip 切至 B，仅读到与 B 相同的完整 H。
     // 5. 优雅停 B，确认 H 仍保留。
     await withNodeWorkspace("LC-RETRY-05", async run => {
-      // 1. 启动同创世 A、B 和只连接 A 的轻客户端，先同步共同前缀。
+      // 1. 启动同创世 A、B 和起初只连 A 的轻端，分段确认包含历史头 H 的共同前缀。
       const a = run.startCkbNode("A");
       let b = run.startCkbNode("B");
       await until("A RPC", 90_000, () => a.get_tip_header());
@@ -419,20 +472,30 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       b = run.startCkbNode("B");
       await until("restarted B RPC", 90_000, () => b.get_tip_header());
       await b.add_node(idA, run.p2pAddress("A"));
-      await a.generate_block();
+      let fork = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(1n + HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(fork.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          fork = await a.get_tip_header();
+        }
+        assert.equal(BigInt(fork.number), height, `[1] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: fork.number, hash: fork.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       const hHash = await a.get_block_hash("0x1");
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
-      const fork = await a.get_tip_header();
       await until("B accepted common prefix", SYNC_MS, async () => {
         const tip = await b.get_tip_header();
         return tip.hash === fork.hash && tip;
       });
       const commonB = await b.get_block_hash(fork.number);
       assert.equal(commonB, fork.hash, "[1] B：分叉前两节点应有同一祖先");
-      await until("light accepted common prefix", SYNC_MS, async () => {
-        const tip = await light.get_tip_header();
-        return tip.hash === fork.hash && tip;
-      });
 
       // 2. 断开 A/B 并分别正常挖出两条有效分叉，确认 B 较重、轻端已接受 A，且 H 未缓存。
       run.report.stage = "normal_fork";
@@ -464,9 +527,14 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
         const tip = await light.get_tip_header();
         return tip.hash === aTip.hash && tip;
       });
-      const bBlocks = Number(BigInt(aTip.number) - BigInt(fork.number) + 2n);
-      for (let i = 0; i < bBlocks; i++) await b.generate_block();
-      const bTip = await b.get_tip_header();
+      const bTarget = BigInt(aTip.number) + 2n;
+      const bDeadline = Date.now() + SYNC_MS;
+      let bTip = await b.get_tip_header();
+      while (BigInt(bTip.number) < bTarget && Date.now() < bDeadline) {
+        await b.generate_block();
+        bTip = await b.get_tip_header();
+      }
+      assert.equal(BigInt(bTip.number), bTarget, "[2] B：独立分叉应比 A 的实际链尖高两块");
       const aNext = await a.get_block_hash(hex(BigInt(fork.number) + 1n));
       const bNext = await b.get_block_hash(hex(BigInt(fork.number) + 1n));
       const bAtATip = await b.get_block_hash(aTip.number);
@@ -534,12 +602,12 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
 
   // TEST-MAP: LC-RETRY-06
   it("LC-RETRY-06 换到较重分叉后共同前缀交易继续完成", async () => {
-    // 1. 启动同创世 A、B 和只连接 A 的轻客户端，在共同前缀创建确认 T。
+    // 1. 启动同创世 A、B 和起初只连 A 的轻端，在共同前缀确认 T 并逐段对齐链尖。
     // 2. 分离 A/B 并分别挖出不同的有效链，确认 B 较重、轻端先接受 A，且 T 未缓存。
     // 3. 优雅停 A，在无 peer 时仅登记共同前缀 T，确认 added。
     // 4. 只让 B 连接轻端，确认公开 tip 切至 B，仅读到完整已提交 T。
     await withNodeWorkspace("LC-RETRY-06", async run => {
-      // 1. 启动同创世 A、B 和只连接 A 的轻客户端，在共同前缀创建确认 T。
+      // 1. 启动同创世 A、B 和起初只连 A 的轻端，在共同前缀确认 T 并逐段对齐链尖。
       const a = run.startCkbNode("A");
       let b = run.startCkbNode("B");
       await until("A RPC", 90_000, () => a.get_tip_header());
@@ -566,8 +634,9 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       const t = await buildCreation(genesisCell, run.funder, run.watched, chainConfig);
       const submitted = await a.send_transaction(t.raw);
       assert.equal(submitted, t.hash, "[1] A：提交共同前缀 T 应返回本地哈希");
-      const confirmed = await until("T committed", SYNC_MS, async () => {
-        await a.generate_block();
+      const confirmed = await until("T committed within the first sync segment", SYNC_MS, async () => {
+        const tip = await a.get_tip_header();
+        if (BigInt(tip.number) < SYNC_STEP) await a.generate_block();
         const value = await a.get_transaction(t.hash);
         return value?.tx_status?.status === "committed" && value;
       });
@@ -575,8 +644,23 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       const canonical = await a.get_block_hash(block.header.number);
       assert.equal(canonical, confirmed.tx_status.block_hash, "[1] A：T 应属于共同前缀主链块");
       assert.ok(block.transactions.some((row: any) => row.hash === t.hash), "[1] A：确认块应包含 T");
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
-      const fork = await a.get_tip_header();
+      let fork = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(BigInt(block.header.number) + HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(fork.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          fork = await a.get_tip_header();
+        }
+        assert.equal(BigInt(fork.number), height, `[1] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: fork.number, hash: fork.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       await until("B accepted common prefix", SYNC_MS, async () => {
         const tip = await b.get_tip_header();
         return tip.hash === fork.hash && tip;
@@ -584,10 +668,6 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       const bTx = await b.get_transaction(t.hash);
       assert.deepEqual(bTx.transaction, confirmed.transaction, "[1] B：共同前缀 T 应有相同交易体");
       assert.equal(bTx.tx_status.block_hash, canonical, "[1] B：共同前缀 T 应在同一块");
-      await until("light accepted common prefix", SYNC_MS, async () => {
-        const tip = await light.get_tip_header();
-        return tip.hash === fork.hash && tip;
-      });
 
       // 2. 分离 A/B 并分别挖出不同的有效链，确认 B 较重、轻端先接受 A，且 T 未缓存。
       run.report.stage = "normal_fork";
@@ -618,9 +698,14 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
         const tip = await light.get_tip_header();
         return tip.hash === aTip.hash && tip;
       });
-      const bBlocks = Number(BigInt(aTip.number) - BigInt(fork.number) + 2n);
-      for (let i = 0; i < bBlocks; i++) await b.generate_block();
-      const bTip = await b.get_tip_header();
+      const bTarget = BigInt(aTip.number) + 2n;
+      const bDeadline = Date.now() + SYNC_MS;
+      let bTip = await b.get_tip_header();
+      while (BigInt(bTip.number) < bTarget && Date.now() < bDeadline) {
+        await b.generate_block();
+        bTip = await b.get_tip_header();
+      }
+      assert.equal(BigInt(bTip.number), bTarget, "[2] B：独立分叉应比 A 的实际链尖高两块");
       const aNext = await a.get_block_hash(hex(BigInt(fork.number) + 1n));
       const bNext = await b.get_block_hash(hex(BigInt(fork.number) + 1n));
       const bAtATip = await b.get_block_hash(aTip.number);
@@ -683,7 +768,7 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
   // TEST-MAP: LC-RETRY-07
   it("LC-RETRY-07 真实查无后上链的交易可公开重查取得", async () => {
     // 1. 启动 A 与只连接 A 的轻客户端，准备未广播的交易 U 并确认全节点未知。
-    // 2. 轻端对 U 发起取证，在已证明的健康 peer 下见到真实 not_found 和空交易体。
+    // 2. A 分段出块并逐段等轻端接受链尖，再以已证明的 A 对 U 取证，确认 not_found 和空交易体。
     // 3. 经 A 提交原 U 并挖块确认，再挖后继块，确认轻端 tip 和 peer 证明均已更新。
     // 4. 轻端以原哈希公开重查，最终取得与 A 主链一致的完整已提交 U。
     await withNodeWorkspace("LC-RETRY-07", async run => {
@@ -709,10 +794,25 @@ describe("LC-RETRY 真实节点切换后的取证", function () {
       assert.equal(txBody(before), null, "[1] 轻客户端：未广播的 U 应无交易体");
       run.report.target = { hash: u.hash };
 
-      // 2. 轻端对 U 发起取证，在已证明的健康 peer 下见到真实 not_found 和空交易体。
+      // 2. A 分段出块并逐段等轻端接受链尖，再以已证明的 A 对 U 取证，确认 not_found 和空交易体。
       run.report.stage = "negative_proof";
-      for (let i = 0; i < HISTORY; i++) await a.generate_block();
-      const oldTip = await a.get_tip_header();
+      let oldTip = await a.get_tip_header();
+      run.report.history_checkpoints = [];
+      for (const height of historyCheckpoints(HISTORY_DEPTH)) {
+        const deadline = Date.now() + SYNC_MS;
+        while (BigInt(oldTip.number) < height && Date.now() < deadline) {
+          await a.generate_block();
+          oldTip = await a.get_tip_header();
+        }
+        assert.equal(BigInt(oldTip.number), height, `[2] A：应到达本段目标高度 ${height}`);
+        const checkpoint = { number: oldTip.number, hash: oldTip.hash, accepted: false };
+        run.report.history_checkpoints.push(checkpoint);
+        await until(`light accepted A checkpoint ${height} (${checkpoint.hash})`, SYNC_MS, async () => {
+          const tip = await light.get_tip_header();
+          return tip.hash === checkpoint.hash;
+        });
+        checkpoint.accepted = true;
+      }
       await until("light proved old tip", SYNC_MS, async () => {
         const peers = await light.get_peers();
         return peers.length === 1 && peers[0].node_id === idA

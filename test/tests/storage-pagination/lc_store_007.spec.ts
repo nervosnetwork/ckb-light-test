@@ -20,13 +20,13 @@ function compare(a: bigint[], b: bigint[]): number {
 describe(ID, function () {
   this.timeout(1_800_000);
   it("正常短叉删除历史游标行后，旧游标仍返回新主链严格后缀", async () => {
-    // 1. 启动同创世 A/B 两个 CKB 并共享祖先，轻端只连 A，确认共同交易 c。
+    // 1. 启动同创世 A/B，轻端只连 A 并分段追平共同链，断开 A/B 前确认轻端已索引共同输出 c。
     // 2. 断开 A/B，A 创建仅属于 A 的 k；保存轻端未分组历史首页末项 k 和原游标。
     // 3. B 在 k 的数值位置之后确认 b1、b2，证明 B 分支累计难度更高，再重连 A/B。
     // 4. 等 A 和轻端换到 B 主链；无游标读取应删除 k 且与 B 完整历史相同。
     // 5. 复用 k 的旧游标，续页应严格等于 B 历史中 k 位置之后的 b1、b2。
     await withNodeWorkspace(ID, async run => {
-      // 1. 启动同创世 A/B 两个 CKB 并共享祖先，轻端只连 A，确认共同交易 c。
+      // 1. 启动同创世 A/B，轻端只连 A 并分段追平共同链，断开 A/B 前确认轻端已索引共同输出 c。
       const { report, funder, watched } = run;
       report.stage = "shared_history";
       let A = run.startCkbNode("A");
@@ -43,7 +43,31 @@ describe(ID, function () {
         const pa = await A.get_peers(), pb = await B.get_peers();
         return pa.some(p => p.node_id === idB) && pb.some(p => p.node_id === idA);
       });
-      for (let i = 0; i < 120; i++) await A.generate_block();
+      const light = run.startLightClient({ bootnodeId: idA });
+      const lightGenesis = await until("light ready", 90_000, () => light.get_genesis_block());
+      run.checkBackend();
+      assert.equal(lightGenesis.header.hash, ga.header.hash, "[1] 轻客户端：应使用 A/B 共同创世块");
+      const peerA = await until("light only A", 90_000, async () => {
+        const ids = (await light.get_peers()).map(p => p.node_id);
+        return ids.includes(idA) && ids;
+      });
+      assert.deepEqual(peerA, [idA], "[1] 轻客户端：唯一 peer 应为 A");
+      let tip = ga.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of [64n, 120n]) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await A.generate_block();
+          tip = await A.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[1] CKB A：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB A #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const { chainConfig, genesisCell } = devFunding(ga, funder);
       const common = await buildCreation(genesisCell, funder, watched, chainConfig);
       const submittedCommon = await A.send_transaction(common.raw);
@@ -59,17 +83,20 @@ describe(ID, function () {
         (await B.get_block_hash(cBlock.header.number)) === cHash, Error);
       recordConfirmation(report, "common c", common.hash, cBlock);
       const fork = await A.get_tip_header();
-      const light = run.startLightClient({ bootnodeId: idA });
-      const lightGenesis = await until("light ready", 90_000, () => light.get_genesis_block());
-      run.checkBackend();
-      assert.equal(lightGenesis.header.hash, ga.header.hash, "[1] 轻客户端：应使用 A/B 共同创世块");
-      const peerA = await until("light only A", 90_000, async () => {
-        const ids = (await light.get_peers()).map(p => p.node_id);
-        return ids.includes(idA) && ids;
+      await until("B at shared A tip", 300_000, async () => {
+        const tipB = await B.get_tip_header();
+        return tipB.hash === fork.hash;
       });
-      assert.deepEqual(peerA, [idA], "[1] 轻客户端：唯一 peer 应为 A");
       const search = { script: watched.script, script_type: "lock", group_by_transaction: false };
       await light.set_scripts([{ script: watched.script, script_type: "lock", block_number: "0x0" }]);
+      await until("light indexed common c before fork", 300_000, async () => {
+        const current = await light.get_tip_header();
+        const height = scriptHeight(await light.get_scripts(), watched.script);
+        const tx = await light.get_transaction(common.hash);
+        report.sync_progress = { stage: "common", target: fork.hash, tip: current.hash, height, c: tx?.tx_status?.status };
+        return current.hash === fork.hash && coversHeight(height, cBlock.header.number)
+          && committedIn(tx, common.hash, cHash);
+      });
 
       // 2. 断开 A/B，A 创建仅属于 A 的 k；保存轻端未分组历史首页末项 k 和原游标。
       report.stage = "save_k_cursor";

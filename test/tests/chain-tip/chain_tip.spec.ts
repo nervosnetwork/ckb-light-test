@@ -203,13 +203,13 @@ describe("LC-TIP 正常链尖通信", function () {
 
   // TEST-MAP: LC-TIP-004
   it("LC-TIP-004 两条有效短分叉收敛后选择较高累计难度链", async () => {
-    // 1. 启动 A、B 两个同创世 CKB，使其共享至少 120 块祖先，并启动只连接 A 的轻客户端。
+    // 1. 启动同创世 A/B 和只连 A 的轻端，分段停挖并确认轻端采用同一链尖，形成至少 120 块共同祖先。
     // 2. 公开断开 A/B，A 挖两块且轻客户端确实采用 A-tip，B 独立挖四块。
     // 3. 验证两条有效分叉及 B 的累计难度更高，再公开重连 A/B。
     // 4. 等 A/B 规范链收敛，确认轻客户端采用 B-tip 与其规范父块。
     await withNodeWorkspace("LC-TIP-004", async (run: any) => {
       const { report } = run;
-      // 1. 启动 A、B 两个同创世 CKB，使其共享至少 120 块祖先，并启动只连接 A 的轻客户端。
+      // 1. 启动同创世 A/B 和只连 A 的轻端，分段停挖并确认轻端采用同一链尖，形成至少 120 块共同祖先。
       report.stage = "shared_ancestor";
       const A = run.startCkbNode("A");
       const B = run.startCkbNode("B");
@@ -225,6 +225,10 @@ describe("LC-TIP 正常链尖通信", function () {
         const pa = await A.get_peers(), pb = await B.get_peers();
         return pa.some((p: any) => p.node_id === idB) && pb.some((p: any) => p.node_id === idA);
       });
+      const light = run.startLightClient({ bootnodeId: idA });
+      await until("light RPC ready", 90_000, () => light.get_genesis_block());
+      run.checkBackend();
+      report.history_checkpoints = [];
       let parentA = ga.header.hash;
       for (let height = 1n; height <= 120n; height++) {
         await until(`A template ${height}`, 30_000, async () => {
@@ -234,17 +238,20 @@ describe("LC-TIP 正常链尖通信", function () {
         const mined = await A.generate_block();
         parentA = await until(`A canonical ${height}`, 30_000, () => A.get_block_hash(hex(height)));
         assert.equal(parentA, mined, `[1] CKB A：共享链高度 ${height} 应确认本次生成的块`);
+        if (height === 64n || height === 120n) {
+          await until(`light accepts A #${height} (${parentA})`, 300_000, async () => {
+            const current = await light.get_tip_header();
+            report.sync_progress = { full: hex(height), full_hash: parentA, light: current.number, light_hash: current.hash };
+            return current.hash === parentA;
+          });
+          report.history_checkpoints.push({ number: hex(height), hash: parentA });
+        }
       }
       const fork = await A.get_tip_header();
       await until("B synced shared ancestor", 300_000, async () => {
         const hash = await B.get_block_hash(fork.number); return hash === fork.hash;
       }, Error);
-      const light = run.startLightClient({ bootnodeId: idA });
-      await until("light RPC ready", 90_000, () => light.get_genesis_block());
-      run.checkBackend();
-      const baseline = await until("light at ancestor", 300_000, async () => {
-        const tip = await light.get_tip_header(); return tip.hash === fork.hash && tip;
-      }, Error);
+      const baseline = await light.get_tip_header();
       assert.equal(baseline.hash, fork.hash, "[1] 轻客户端：分叉前应采用共同祖先");
       const lightPeers = await light.get_peers();
       assert.deepEqual(lightPeers.map((p: any) => p.node_id), [idA], "[1] 轻客户端：只应连接 A");
