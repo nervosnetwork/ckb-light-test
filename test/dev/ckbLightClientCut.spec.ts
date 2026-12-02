@@ -56,6 +56,19 @@ async function collectOutPoints(read: (cursor?: string) => Promise<{objects: any
     }
 }
 
+// The callback owns the entire read. For pagination, every retry starts with an
+// empty result and no cursor. Never retry a data mismatch or an unrelated RPC error.
+async function readSnapshot<T>(label: string, read: () => Promise<T>): Promise<T> {
+    const result = await waitForDev(label, async (): Promise<{value?: T, retry?: string}> => {
+        try { return {value: await read()}; } catch (error) {
+            if (!(error instanceof Error) || !error.message.includes('"code":-32602') ||
+                !error.message.includes("canonical_state:retry: chain or watched index changed during query")) throw error;
+            console.log(label, error.message);
+            return {retry: error.message};
+        }
+    }, r => r.retry === undefined, 250, 15_000);
+    return result.value!;
+}
 
 describe('rollback', function () {
 
@@ -149,7 +162,8 @@ describe('rollback', function () {
                 tip => !!tip && BI.from(tip.blockNumber).gte(firstTarget));
             const preSearch = {script: miner.lockScript, scriptType: "lock" as const, filter: {blockRange: range(firstTarget)}};
             const preExpected = await collectOutPoints(cursor => indexRpc.getCells(preSearch, "asc", "0x1ff", cursor));
-            const preActual = await collectOutPoints(cursor => lightClientRPC.getCells(preSearch, "asc", "0x1ff", cursor));
+            const preActual = await readSnapshot("[2] read original-chain cells", () =>
+                collectOutPoints(cursor => lightClientRPC.getCells(preSearch, "asc", "0x1ff", cursor)));
             assert.ok(preExpected.length > 0, "[2] 全节点：矿工锁应有已确认的输出");
             assert.deepEqual(preActual, preExpected, "[2] 轻端：原链固定范围的所有 out point 应与全节点一致");
             console.log("[2] scripts caught up", {target: firstTarget.toNumber(), scripts: pre.map(s => s.blockNumber), cells: preActual.length});
@@ -187,7 +201,8 @@ describe('rollback', function () {
                 tip => !!tip && BI.from(tip.blockNumber).gte(postTarget));
             const postSearch = {script: miner.lockScript, scriptType: "lock" as const, filter: {blockRange: range(postTarget)}};
             const postExpected = await collectOutPoints(cursor => indexRpc.getCells(postSearch, "asc", "0x1ff", cursor));
-            const postActual = await collectOutPoints(cursor => lightClientRPC.getCells(postSearch, "asc", "0x1ff", cursor));
+            const postActual = await readSnapshot("[4] read replacement-chain cells", () =>
+                collectOutPoints(cursor => lightClientRPC.getCells(postSearch, "asc", "0x1ff", cursor)));
             assert.deepEqual(postActual, postExpected, "[4] 轻端：替换链固定范围的所有 out point 应与全节点一致");
             console.log("[4] replacement scripts caught up", {target: postTarget.toNumber(), scripts: post.map(s => s.blockNumber), cells: postActual.length});
             if (!historical) {
@@ -259,19 +274,6 @@ describe('rollback', function () {
             await cleanAndRestartCkbLightClientEnv();
             await lightClientRPC.setScripts(locks.map(script => ({script, scriptType: "lock" as const, blockNumber: "0x0"})));
             const readScripts = () => { clock.check(); return lightClientRPC.getScripts(); };
-            // Retry only SQLite's explicit snapshot-invalidation response, from page one.
-            // Data mismatches and all other RPC errors still fail the case immediately.
-            const readSnapshot = async <T>(label: string, read: () => Promise<T>): Promise<T> => {
-                const result = await waitForDev(label, async (): Promise<{value?: T, retry?: string}> => {
-                    try { return {value: await read()}; } catch (error) {
-                        if (!(error instanceof Error) || !error.message.includes('"code":-32602') ||
-                            !error.message.includes("canonical_state:retry: chain or watched index changed during query")) throw error;
-                        console.log(label, error.message);
-                        return {retry: error.message};
-                    }
-                }, r => r.retry === undefined, 250, 15_000);
-                return result.value!;
-            };
             const ready = await waitForDev(`[2] both transfer locks reach pre-restart height ${target.toNumber()}`, readScripts,
                 rows => produced.gt(target) && indexed(rows, target), 1000, (historical ? 12 : 8) * 60_000);
             const canonical = await rpcDevCLient.getBlockHash(beforeRestart.number);
