@@ -54,8 +54,10 @@ start_full() {
   (cd "$full" && exec "$full/ckb" run -C dev) </dev/null >"$full/dev.log" 2>&1 &
   pid=$!; echo "$pid" > "$full/ckb.pid"
   node_id=$(wait_rpc 8114 local_node_info '.result.node_id' "$pid" "$full/dev.log")
-  sed "s/need-replace-boot-node-id/$node_id/" "$configs/ckb-light-client.toml" > "$light/config.toml"
-  start_light
+}
+configure_light() {
+  case "$1" in ''|*[!a-zA-Z0-9]*) echo "Invalid dev bootnode ID" >&2; return 1;; esac
+  sed "s/need-replace-boot-node-id/$1/" "$configs/ckb-light-client.toml" > "$light/config.toml"
 }
 snapshot() {
   printf 'full tip: '; rpc 8114 get_tip_header | jq -c '.result | {number,hash}'
@@ -66,9 +68,11 @@ snapshot() {
 }
 case ${1:-} in
   status) snapshot;;
-  start) start_full;;
+  start) start_full; configure_light "$node_id"; start_light;;
+  start-full) start_full;;
+  start-light) configure_light "${2:?missing dev bootnode ID}"; start_light;;
   stop) stop_owned "$light/ckb-light-client"; stop_owned "$full/ckb";;
   reset) stop_owned "$light/ckb-light-client"; stop_owned "$full/ckb"; idle_port 9000; idle_port 8114; rm -rf "$light/data" "$full/dev";;
   restart-light) stop_owned "$light/ckb-light-client"; idle_port 9000; rm -rf "$light/data"; start_light;;
-  *) echo "usage: $0 start|stop|status|reset|restart-light" >&2; exit 2;;
+  *) echo "usage: $0 start|start-full|start-light NODE_ID|stop|status|reset|restart-light" >&2; exit 2;;
 esac
