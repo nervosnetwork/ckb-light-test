@@ -1,13 +1,13 @@
 {
   "require": [
-    "test/runners/mocha/init.integration.js",
-    "test/runners/mocha/native-pending.cjs"
+    "test/runners/mocha/init.integration.js"
   ],
   "spec": [
     "test/tests/**/*.spec.ts"
   ],
   "fail-zero": true,
   "forbid-only": true,
+  "forbid-pending": true,
   "ignore": [
     "test/tests/**/*.browser.spec.ts"
   ],

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       suite:
-        description: all, ci-dev or ci-integration
+        description: all, ci-dev, ci-integration or rollback
         type: string
         required: true
       ckb_light_client_url:
@@ -24,20 +24,24 @@ jobs:
     outputs:
       full: ${{ steps.refs.outputs.full }}
       light: ${{ steps.refs.outputs.light }}
+      light_repo: ${{ steps.refs.outputs.light_repo }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check source selection (offline)
+        run: sh scripts/ci/check-node-sources.sh
       - name: Pin full node and light client for this run
         id: refs
         env:
           FULL_REF: ${{ inputs.ckb_ref || '13adbb869278662c5b79a0d62c066281451f5e3e' }}
-          LIGHT_REPO: ${{ inputs.ckb_light_client_url || 'https://github.com/nervosnetwork/ckb-light-client.git' }}
-          LIGHT_REF: ${{ inputs.ckb_light_client_branch || 'develop' }}
+          CKB_LIGHT_CLIENT_URL: ${{ inputs.ckb_light_client_url }}
+          CKB_LIGHT_CLIENT_BRANCH: ${{ inputs.ckb_light_client_branch }}
         run: |
           full=$(sh scripts/ci/resolve-commit.sh https://github.com/nervosnetwork/ckb.git "$FULL_REF")
-          light=$(sh scripts/ci/resolve-commit.sh "$LIGHT_REPO" "$LIGHT_REF")
-          printf 'full=%s\nlight=%s\n' "$full" "$light" | tee -a "$GITHUB_OUTPUT"
+          . scripts/ci/node-sources.sh
+          resolve_light_client "$GITHUB_WORKSPACE"
+          printf 'full=%s\nlight=%s\nlight_repo=%s\n' "$full" "$light_commit" "$light_repo" >> "$GITHUB_OUTPUT"
 
   # Each binary is published once per run. A suite needs only its own backend:
   # a failed SQLite build cannot suppress the RocksDB tests (or vice versa).
@@ -56,7 +60,7 @@ jobs:
     with:
       target: rocksdb
       commit: ${{ needs.revisions.outputs.light }}
-      light_repo: ${{ inputs.ckb_light_client_url }}
+      light_repo: ${{ needs.revisions.outputs.light_repo }}
 
   sqlite:
     name: Build / SQLite light client
@@ -65,7 +69,7 @@ jobs:
     with:
       target: sqlite
       commit: ${{ needs.revisions.outputs.light }}
-      light_repo: ${{ inputs.ckb_light_client_url }}
+      light_repo: ${{ needs.revisions.outputs.light_repo }}
 
   dev-rocksdb:
     name: ci-dev / RocksDB
@@ -73,6 +77,7 @@ jobs:
     needs: [ckb, rocksdb]
     uses: ./.github/workflows/ci-dev-tests.yml
     with:
+      rollback_only: ${{ inputs.suite == 'rollback' }}
       backend: rocksdb
 
   dev-sqlite:
@@ -81,24 +86,25 @@ jobs:
     needs: [ckb, sqlite]
     uses: ./.github/workflows/ci-dev-tests.yml
     with:
+      rollback_only: ${{ inputs.suite == 'rollback' }}
       backend: sqlite
 
   integration-rocksdb:
     name: ci-integration / RocksDB
-    if: inputs.suite != 'ci-dev'
+    if: inputs.suite == 'all' || inputs.suite == 'ci-integration'
     needs: [revisions, ckb, rocksdb]
     uses: ./.github/workflows/ci-integration-tests.yml
     with:
       backend: rocksdb
       light_commit: ${{ needs.revisions.outputs.light }}
-      light_repo: ${{ inputs.ckb_light_client_url }}
+      light_repo: ${{ needs.revisions.outputs.light_repo }}
 
   integration-sqlite:
     name: ci-integration / SQLite
-    if: inputs.suite != 'ci-dev'
+    if: inputs.suite == 'all' || inputs.suite == 'ci-integration'
     needs: [revisions, ckb, sqlite]
     uses: ./.github/workflows/ci-integration-tests.yml
     with:
       backend: sqlite
       light_commit: ${{ needs.revisions.outputs.light }}
-      light_repo: ${{ inputs.ckb_light_client_url }}
+      light_repo: ${{ needs.revisions.outputs.light_repo }}

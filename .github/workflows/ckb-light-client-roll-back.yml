@@ -4,62 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       ckb_light_client_url:
-        description: 'CKB Light Client Repository URL'
+        description: 'Light client HTTPS URL (empty: use .env)'
         required: false
-        default: 'https://github.com/nervosnetwork/ckb-light-client.git'
       ckb_light_client_branch:
-        description: 'CKB Light Client Branch'
+        description: 'Light client branch, tag or full commit (empty: use .env)'
         required: false
-        default: 'develop'
 
-
+permissions:
+  contents: read
 
 jobs:
-  npm-install-1:
-    strategy:
-      fail-fast: false
-      matrix:
-        net: ['testnet_v1']
-        rusqlite: [true, false]
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v3
-        with:
-          ref: roll-back
-      - uses: actions/setup-node@v3
-        with:
-          node-version: '16'
-      - name: Get yarn cache directory path
-        id: yarn-cache-dir-path
-        run: echo "::set-output name=dir::$(yarn cache dir)"
-      - name: Node Cache
-        uses: actions/cache@v4
-        id: npm-and-yarn-cache # use this to check for `cache-hit` (`steps.yarn-cache.outputs.cache-hit != 'true'`)
-        with:
-          path: |
-            ${{ steps.yarn-cache-dir-path.outputs.dir }}
-            ~/.npm
-          key: ${{ runner.os }}-node_modules-${{ hashFiles('/home/runner/work/**/package-lock.json', '/home/runner/work/**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-node_modules-
-      - name: test
-        id: runtest
-        env:
-          CKB_LIGHT_CLIENT_URL: ${{ github.event.inputs.ckb_light_client_url || 'https://github.com/nervosnetwork/ckb-light-client.git' }}
-          CKB_LIGHT_CLIENT_BRANCH: ${{ github.event.inputs.ckb_light_client_branch || 'develop' }}
-          RUSQLITE: ${{ matrix.rusqlite && '1' || '' }}
-        run: |
-          npm install --save-dev mocha @types/mocha chai @types/chai
-          sh prepare.sh
-          cd tmp/startBlockchain/ckbDevWithIndexAndLightClient
-          sh prepare.sh
-          sh start.sh
-          cd ../../../
-          npm run test-roll-back
-      - name: Publish reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: jfoa-build-reports-${{ runner.os }}
-          path: mochawesome-report/
+  regression:
+    uses: ./.github/workflows/ci-node-regressions.yml
+    with:
+      suite: rollback
+      ckb_light_client_url: ${{ inputs.ckb_light_client_url }}
+      ckb_light_client_branch: ${{ inputs.ckb_light_client_branch }}

@@ -6,13 +6,16 @@ on:
       backend:
         type: string
         required: true
+      rollback_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   legacy:
-    name: test-dev
+    name: ${{ inputs.rollback_only && 'test-roll-back' || 'test-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -34,7 +37,9 @@ jobs:
       # Each legacy suite resets and starts its own fixed-port node pair.
       - name: Run legacy dev tests
         id: legacy
-        run: npm run test-dev
+        env:
+          SUITE: ${{ inputs.rollback_only && 'test-roll-back' || 'test-dev' }}
+        run: npm run "$SUITE"
       - name: Save legacy failure report
         if: failure() && steps.legacy.outcome == 'failure'
         uses: actions/upload-artifact@v4

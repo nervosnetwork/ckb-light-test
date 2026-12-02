@@ -49,10 +49,10 @@
     "test-cli": "mocha --config  test/runners/mocha/.mocharc.cli.jsonc --reporter mochawesome",
     "test-transfer-issue": "mocha --config  test/runners/mocha/.mocharc.issue.jsonc --reporter mochawesome",
     "test-index-panic": "mocha --config test/runners/mocha/.mocharc.index-panic.jsonc --reporter mochawesome",
-    "test-roll-back": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --reporter mochawesome",
-    "test-roll-back:transfer": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"transfer\"--reporter mochawesome",
-    "test-roll-back:cut10": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"cut 10\"--reporter mochawesome",
-    "test-roll-back:cut300": "mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --grep \"cut 300\"--reporter mochawesome",
+    "test-roll-back": "CKB_ROLLBACK_PROFILE=historical mocha --config test/runners/mocha/.mocharc.light.rollback.jsonc --reporter mochawesome",
+    "test-roll-back:transfer": "npm run test-roll-back -- --grep \"transfer\"",
+    "test-roll-back:cut10": "npm run test-roll-back -- --grep \"cut 10\"",
+    "test-roll-back:cut300": "npm run test-roll-back -- --grep \"cut 300\"",
     "test:integration": "node test/runners/mocha/integration.cjs"
   }
 }

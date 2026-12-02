@@ -8,6 +8,12 @@ const historicalHeight = (tip: any, offset = 150n) => {
   assert.ok(height > 0n, "need a non-genesis block outside the recent-header window");
   return hex(height);
 };
+// 以全节点确认的创世块或目标交易块为基准保留 220 块深度；从创世起每段最多 64 块。
+function* fetchCheckpoints(baseHeight: string) {
+  const end = BigInt(baseHeight) + 220n;
+  for (let height = 64n; height < end; height += 64n) yield height;
+  yield end;
+}
 const terminal = (status: any) => (status?.status === "fetched" || status?.status === "not_found") && status;
 
 describe("02 区块头与交易按需取证", function () {
@@ -16,7 +22,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-01
   it("LC-FETCH-01 未缓存历史头的内容与全节点一致", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 正常挖块后由全节点确定非创世历史主链头，确认轻客户端尚未缓存。
+    // 2. 分段挖块并等轻端逐段追平，再由全节点确定非创世历史头，确认轻端尚未缓存。
     // 3. 调用轻客户端 fetch_header，180 秒内取得与全节点一致的头并核实后置读取。
     await withNodeWorkspace("LC-FETCH-01", async run => {
       const { report } = run;
@@ -35,15 +41,24 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 正常挖块后由全节点确定非创世历史主链头，确认轻客户端尚未缓存。
+      // 2. 分段挖块并等轻端逐段追平，再由全节点确定非创世历史头，确认轻端尚未缓存。
       report.stage = "select_uncached_history";
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = genesis.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(genesis.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const block = await ckb.get_block_by_number(historicalHeight(tip));
       const expected = await ckb.get_header(block.header.hash);
       const canonical = await ckb.get_block_hash(block.header.number);
@@ -71,7 +86,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-02
   it("LC-FETCH-02 同一历史头并发与重复请求稳定", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 正常挖块并用全节点确定一个未缓存的历史主链头。
+    // 2. 分段挖块并等轻端逐段追平，由全节点确定历史主链头并确认轻端未缓存。
     // 3. 并发登记同一头，逐一确认最终内容，再重复请求核实稳定性。
     await withNodeWorkspace("LC-FETCH-02", async run => {
       const { report } = run;
@@ -90,15 +105,24 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 正常挖块并用全节点确定一个未缓存的历史主链头。
+      // 2. 分段挖块并等轻端逐段追平，由全节点确定历史主链头并确认轻端未缓存。
       report.stage = "select_uncached_history";
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = genesis.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(genesis.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const block = await ckb.get_block_by_number(historicalHeight(tip, 151n));
       const expected = await ckb.get_header(block.header.hash);
       const canonical = await ckb.get_block_hash(block.header.number);
@@ -136,7 +160,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-03
   it("LC-FETCH-03 合法未知头返回缺失且不产生本地头", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 正常挖块并确认一个格式合法的未知哈希在全节点和轻客户端均无头。
+    // 2. 分段挖块并等轻端逐段追平，确认一个合法未知哈希在两端均无头。
     // 3. 调用 fetch_header 观察缺失终态，复核两端始终没有该头。
     await withNodeWorkspace("LC-FETCH-03", async run => {
       const { report } = run;
@@ -155,15 +179,24 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 正常挖块并确认一个格式合法的未知哈希在全节点和轻客户端均无头。
+      // 2. 分段挖块并等轻端逐段追平，确认一个合法未知哈希在两端均无头。
       report.stage = "select_missing_header";
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = genesis.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(genesis.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const hash = missingHash();
       const fullBefore = await ckb.get_header(hash);
       assert.equal(fullBefore, null, "[2] CKB：随机合法哈希不应对应链上头");
@@ -186,7 +219,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-04
   it("LC-FETCH-04 未缓存已确认交易的内容与归属一致", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 在全节点正常提交并确认非 cellbase 交易，续挖历史深度并核实轻客户端尚未缓存。
+    // 2. 全节点确认非 cellbase 交易后分段续挖，等轻端逐段追平并核实交易未缓存。
     // 3. 调用 fetch_transaction，180 秒内核对完整交易、已确认状态和主链区块归属。
     await withNodeWorkspace("LC-FETCH-04", async run => {
       const { report, funder, watched } = run;
@@ -205,7 +238,7 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 在全节点正常提交并确认非 cellbase 交易，续挖历史深度并核实轻客户端尚未缓存。
+      // 2. 全节点确认非 cellbase 交易后分段续挖，等轻端逐段追平并核实交易未缓存。
       report.stage = "confirm_uncached_transaction";
       const { chainConfig, genesisCell } = devFunding(genesis, funder);
       const built = await buildCreation(genesisCell, funder, watched, chainConfig);
@@ -221,13 +254,22 @@ describe("02 区块头与交易按需取证", function () {
       assert.equal(confirmed.tx_status.block_hash, canonical, "[2] CKB：交易所属块应为该高度主链块");
       const index = block.transactions.findIndex((t: any) => t.hash === built.hash);
       assert.ok(index > 0, `[2] CKB：交易应位于 cellbase 之后，实际索引 ${index}`);
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = block.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(block.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const expected = await ckb.get_transaction(built.hash);
       assert.equal(expected.tx_status.block_hash, canonical, "[2] CKB：历史交易归属块应保持不变");
       const before = await light.get_transaction(built.hash);
@@ -254,7 +296,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-05
   it("LC-FETCH-05 同一已确认交易并发与重复请求稳定", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 全节点确认交易并续挖成历史交易，固定内容与区块归属，确认轻客户端未缓存。
+    // 2. 全节点确认交易后分段续挖，等轻端逐段追平，核实历史交易归属且轻端未缓存。
     // 3. 并发登记同一交易，逐一确认完整内容与归属，再重复请求核实稳定性。
     await withNodeWorkspace("LC-FETCH-05", async run => {
       const { report, funder, watched } = run;
@@ -273,7 +315,7 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 全节点确认交易并续挖成历史交易，固定内容与区块归属，确认轻客户端未缓存。
+      // 2. 全节点确认交易后分段续挖，等轻端逐段追平，核实历史交易归属且轻端未缓存。
       report.stage = "confirm_uncached_transaction";
       const { chainConfig, genesisCell } = devFunding(genesis, funder);
       const built = await buildCreation(genesisCell, funder, watched, chainConfig);
@@ -289,13 +331,22 @@ describe("02 区块头与交易按需取证", function () {
       assert.equal(confirmed.tx_status.block_hash, canonical, "[2] CKB：交易应在当前主链块中");
       const index = block.transactions.findIndex((t: any) => t.hash === built.hash);
       assert.ok(index > 0, `[2] CKB：交易应位于 cellbase 之后，实际索引 ${index}`);
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = block.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(block.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const expected = await ckb.get_transaction(built.hash);
       assert.equal(expected.tx_status.block_hash, canonical, "[2] CKB：历史交易归属块应保持不变");
       const before = await light.get_transaction(built.hash);
@@ -335,7 +386,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-06
   it("LC-FETCH-06 合法未知交易返回缺失且不产生本地交易", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 正常挖块并确认一个格式合法的未知交易哈希在两端均未知。
+    // 2. 分段挖块并等轻端逐段追平，确认一个合法未知交易哈希在两端均未知。
     // 3. 调用 fetch_transaction 观察缺失终态，复核两端仍无交易内容。
     await withNodeWorkspace("LC-FETCH-06", async run => {
       const { report } = run;
@@ -354,15 +405,24 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 正常挖块并确认一个格式合法的未知交易哈希在两端均未知。
+      // 2. 分段挖块并等轻端逐段追平，确认一个合法未知交易哈希在两端均未知。
       report.stage = "select_missing_transaction";
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = genesis.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(genesis.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const hash = missingHash();
       const fullBefore = await ckb.get_transaction(hash);
       assert.equal(fullBefore.transaction, null, "[2] CKB：随机合法哈希不应对应交易内容");
@@ -389,7 +449,7 @@ describe("02 区块头与交易按需取证", function () {
   // TEST-MAP: LC-FETCH-07
   it("LC-FETCH-07 已知与未知头及交易混合登记互不污染", async () => {
     // 1. 启动 1 个 CKB 全节点和连接它的 1 个轻客户端，核实创世块及唯一连接。
-    // 2. 全节点确认交易并形成历史链，同时确定已知头与两个合法未知哈希。
+    // 2. 全节点确认交易后分段续挖，等轻端逐段追平，确定未缓存的历史目标与两个未知哈希。
     // 3. 并发登记已知与未知头，确认已知内容和未知缺失互不串号。
     // 4. 并发登记已知与未知交易，确认完整交易归属和未知缺失互不串号。
     await withNodeWorkspace("LC-FETCH-07", async run => {
@@ -409,7 +469,7 @@ describe("02 区块头与交易按需取证", function () {
       });
       assert.deepEqual(peers, [nodeId], "[1] 轻客户端：唯一 peer 应为本轮全节点");
 
-      // 2. 全节点确认交易并形成历史链，同时确定已知头与两个合法未知哈希。
+      // 2. 全节点确认交易后分段续挖，等轻端逐段追平，确定未缓存的历史目标与两个未知哈希。
       report.stage = "select_mixed_targets";
       const { chainConfig, genesisCell } = devFunding(genesis, funder);
       const built = await buildCreation(genesisCell, funder, watched, chainConfig);
@@ -425,13 +485,22 @@ describe("02 区块头与交易按需取证", function () {
       assert.equal(confirmed.tx_status.block_hash, canonicalTxBlock, "[2] CKB：已知交易应位于主链块");
       const txIndex = txBlock.transactions.findIndex((t: any) => t.hash === built.hash);
       assert.ok(txIndex > 0, `[2] CKB：已知交易应在 cellbase 之后，实际索引 ${txIndex}`);
-      for (let i = 0; i < 220; i++) await ckb.generate_block();
-      const tip = await ckb.get_tip_header();
-      await until("light tip follows CKB", 300_000, async () => {
-        const current = await light.get_tip_header();
-        report.sync_progress = { full: tip.number, light: current.number };
-        return current.hash === tip.hash;
-      });
+      let tip = txBlock.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of fetchCheckpoints(txBlock.header.number)) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await ckb.generate_block();
+          tip = await ckb.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[2] CKB：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await light.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const historical = await ckb.get_block_by_number(historicalHeight(tip));
       const expectedHeader = await ckb.get_header(historical.header.hash);
       const canonicalHeader = await ckb.get_block_hash(historical.header.number);

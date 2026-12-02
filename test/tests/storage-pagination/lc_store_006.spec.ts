@@ -10,14 +10,13 @@ const ALL = "0x40";
 
 describe(ID, function () {
   this.timeout(1_800_000);
-  // 暂停回归：上游 #302 尚未解决同库换链；双后端均能得到 B 的 [c, b] 后恢复。
-  it.skip("同库重启后从 A 分支切到累计难度更高的 B 分支并撤销孤块 cell", async () => {
-    // 1. 启动同创世的 A/B 两个 CKB，连接形成共同祖先和共同监控输出 c；轻客户端只连 A。
+  it("同库重启后从 A 分支切到累计难度更高的 B 分支并撤销孤块 cell", async () => {
+    // 1. 启动同创世 A/B，轻端只连 A 并分段追平共同链，断开 A/B 前确认轻端已索引共同输出 c。
     // 2. 正常断开 A/B，A 创建 a 并被轻端索引；B 独立创建 b 且累计难度更高。
     // 3. 优雅停止轻端与 A，同库离线重启轻端，应保留 A-tip、c 和 a。
     // 4. 再次同库重启轻端只连 B，确认换链后 c 不变、a 消失、b 出现且活集与 B 一致。
     await withNodeWorkspace(ID, async run => {
-      // 1. 启动同创世的 A/B 两个 CKB，连接形成共同祖先和共同监控输出 c；轻客户端只连 A。
+      // 1. 启动同创世 A/B，轻端只连 A 并分段追平共同链，断开 A/B 前确认轻端已索引共同输出 c。
       const { report, funder, watched } = run;
       report.stage = "shared_ancestor";
       const A = run.startCkbNode("A");
@@ -34,7 +33,31 @@ describe(ID, function () {
         const pa = await A.get_peers(), pb = await B.get_peers();
         return pa.some(p => p.node_id === idB) && pb.some(p => p.node_id === idA);
       });
-      for (let i = 0; i < 120; i++) await A.generate_block();
+      const lightA = run.startLightClient({ bootnodeId: idA });
+      const lightGenesis = await until("light ready", 90_000, () => lightA.get_genesis_block());
+      run.checkBackend();
+      assert.equal(lightGenesis.header.hash, ga.header.hash, "[1] 轻客户端：创世哈希应与 A/B 相同");
+      const peerA = await until("light connected to A", 90_000, async () => {
+        const ids = (await lightA.get_peers()).map(p => p.node_id);
+        return ids.includes(idA) && ids;
+      });
+      assert.deepEqual(peerA, [idA], "[1] 轻客户端：唯一 peer 应为 A");
+      let tip = ga.header;
+      const prepareBy = Date.now() + 300_000;
+      report.history_checkpoints = [];
+      for (const height of [64n, 120n]) {
+        while (BigInt(tip.number) < height && Date.now() < prepareBy) {
+          await A.generate_block();
+          tip = await A.get_tip_header();
+        }
+        assert.equal(BigInt(tip.number), height, `[1] CKB A：本段应确认到高度 ${height}，实际 ${tip.number}`);
+        await until(`light accepts CKB A #${height} (${tip.hash})`, Math.max(0, prepareBy - Date.now()), async () => {
+          const current = await lightA.get_tip_header();
+          report.sync_progress = { full: tip.number, full_hash: tip.hash, light: current.number, light_hash: current.hash };
+          return current.hash === tip.hash;
+        });
+        report.history_checkpoints.push({ number: tip.number, hash: tip.hash });
+      }
       const { chainConfig, genesisCell } = devFunding(ga, funder);
       const commonTx = await buildCreation(genesisCell, funder, watched, chainConfig);
       const submittedCommon = await A.send_transaction(commonTx.raw);
@@ -53,17 +76,20 @@ describe(ID, function () {
       assert.equal(commonStateBefore.status, "live", "[1] CKB B：分叉前共同输出 c 应为活 cell");
       recordConfirmation(report, "common c", commonTx.hash, commonBlock);
       const fork = await A.get_tip_header();
-      const lightA = run.startLightClient({ bootnodeId: idA });
-      const lightGenesis = await until("light ready", 90_000, () => lightA.get_genesis_block());
-      run.checkBackend();
-      assert.equal(lightGenesis.header.hash, ga.header.hash, "[1] 轻客户端：创世哈希应与 A/B 相同");
-      const peerA = await until("light connected to A", 90_000, async () => {
-        const ids = (await lightA.get_peers()).map(p => p.node_id);
-        return ids.includes(idA) && ids;
+      await until("B at shared A tip", 300_000, async () => {
+        const tipB = await B.get_tip_header();
+        return tipB.hash === fork.hash;
       });
-      assert.deepEqual(peerA, [idA], "[1] 轻客户端：唯一 peer 应为 A");
       const search = { script: watched.script, script_type: "lock" };
       await lightA.set_scripts([{ ...search, block_number: "0x0" }]);
+      await until("light indexed common c before fork", 300_000, async () => {
+        const current = await lightA.get_tip_header();
+        const height = scriptHeight(await lightA.get_scripts(), watched.script);
+        const tx = await lightA.get_transaction(commonTx.hash);
+        report.sync_progress = { stage: "common", target: fork.hash, tip: current.hash, height, c: tx?.tx_status?.status };
+        return current.hash === fork.hash && coversHeight(height, commonBlock.header.number)
+          && committedIn(tx, commonTx.hash, commonHash);
+      });
 
       // 2. 正常断开 A/B，A 创建 a 并被轻端索引；B 独立创建 b 且累计难度更高。
       report.stage = "divergent_branches";

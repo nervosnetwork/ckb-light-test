@@ -4,13 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       ckb_light_client_url:
-        description: 'CKB Light Client Repository URL'
+        description: 'Light client HTTPS URL (empty: use .env)'
         required: false
-        default: 'https://github.com/nervosnetwork/ckb-light-client.git'
       ckb_light_client_branch:
-        description: 'CKB Light Client Branch'
+        description: 'Light client branch, tag or full commit (empty: use .env)'
         required: false
-        default: 'develop'
   push:
     branches:
       - master
@@ -27,16 +25,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@v3
-        with:
-          submodules: recursive
       - uses: actions/setup-node@v3
         with:
           node-version: '16'
       - name: prepare env
         id: runtest
         env:
-          CKB_LIGHT_CLIENT_URL: ${{ github.event.inputs.ckb_light_client_url || 'https://github.com/nervosnetwork/ckb-light-client.git' }}
-          CKB_LIGHT_CLIENT_BRANCH: ${{ github.event.inputs.ckb_light_client_branch || 'develop' }}
+          CKB_LIGHT_CLIENT_URL: ${{ inputs.ckb_light_client_url }}
+          CKB_LIGHT_CLIENT_BRANCH: ${{ inputs.ckb_light_client_branch }}
         run: |
           bash prepare_wasm.sh
           npm install --save-dev mocha @types/mocha chai @types/chai

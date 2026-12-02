@@ -122,7 +122,7 @@ export async function getCellsMsg(scriptObject1: Script, url: string) {
 
 // Wait for the actual miner process to exit. Killing a shell after two seconds
 // left its child producing blocks while the tests chose a tip or truncated it.
-async function mineBatch(blocks: number) {
+export async function mineBatch(blocks: number) {
     await runFile(resolve(CKB_DEV_PATH, "ckb"), ["miner", "-C", "dev", "-l", String(blocks)], {
         cwd: CKB_DEV_PATH, timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
     });
@@ -138,6 +138,12 @@ export async function cleanAndRestartCkbLightClientEnv() {
 }
 export async function cleanAllEnv() {
     await runFile("sh", [devServices, "reset"], {timeout: 180_000});
+}
+export async function startDevFullNode() {
+    await runFile("sh", [devServices, "start-full"], {timeout: 180_000});
+}
+export async function startDevLightClient(bootnodeId: string) {
+    await runFile("sh", [devServices, "start-light", bootnodeId], {timeout: 180_000});
 }
 export async function startEnv() {
     await runFile("sh", [devServices, "start"], {timeout: 300_000});

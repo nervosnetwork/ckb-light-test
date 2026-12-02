@@ -32,7 +32,7 @@
 ## 用例入口与证据
 
 - [原生存储用例](../../test/tests/storage-pagination/)按场景拆分；[LC-STORE-003 源码](../../test/tests/lc_store_003.spec.ts)保留在原位置。运行 `npm run test:integration -- --fgrep LC-STORE-` 可只回归当前原生后端的存储模块。后端由实际打开的数据库标志确认。
-- **暂时跳过，不计为通过：** `LC-STORE-006`、`LC-STORE-007` 在 [ckb-light-client #302](https://github.com/nervosnetwork/ckb-light-client/pull/302) 的 `6946274` 上仍未通过。复核修复时，把对应的 `it.skip` 恢复为 `it` 并从 [native 跳过名单](../../test/runners/mocha/native-pending.cjs) 移除该 ID。原断言须在 RocksDB、SQLite 均通过。
+- `LC-STORE-006` 和 `LC-STORE-007` 随两个原生后端常规执行，分别核对换链后的活 cell 和旧历史游标。两案均先让轻端只连 A；准备共同链时分段停挖，等轻端接受相同链尖哈希，确认两节点共享共同输出 c 且轻端已索引它，再分叉。[上游 #302](https://github.com/nervosnetwork/ckb-light-client/pull/302) 合入后的 `522694b` 已在[双后端专项 CI](https://github.com/nervosnetwork/ckb-light-test/actions/runs/46590973415) 通过这两条用例的原断言。
 - [浏览器用例](../../test/tests/storage-pagination/lc_store_005.browser.spec.ts)在 `npm run test:integration -- --browser` 下执行，覆盖同块 P/Q、同源页面重建、离线读取及回连索引 R。构建准备与[上游 WASM 说明](https://github.com/nervosnetwork/ckb-light-client/blob/8ea49d477de44d0346d3be82c81ed627f0e66102/wasm/README.md)对应。
 - 每轮以 [ci-integration](../../.github/workflows/ci-integration-tests.yml) 保存的 `result.json`、全节点及轻端 RPC 记录为准。006 在重启换链超时时记录两端活 cell 和新交易状态；007 先核对换链后的无游标历史，只有旧分支行已消失才验证旧游标。这样能区分换链索引问题与游标本身的问题。
 
